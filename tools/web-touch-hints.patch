@@ -1,0 +1,226 @@
+diff --git a/native/kp_core/src/ui/kp_ui_card.c b/native/kp_core/src/ui/kp_ui_card.c
+index b5a3db8..23a8940 100644
+--- a/native/kp_core/src/ui/kp_ui_card.c
++++ b/native/kp_core/src/ui/kp_ui_card.c
+@@ -368,6 +368,7 @@ static void show_text(KpUi *ui, const uint8_t *text)
+ 	KpUiCard *k = cc(ui);
+ 	const KpUiControl *d = &ui->controls[k->dialog], *b;
+ 	char buf[TOOLTIP_TEXT];
++	uint8_t plain[TOOLTIP_TEXT];
+ 	if (text == NULL) {
+ 		kp_ui_card_hide_tooltip(ui);
+ 		return;
+@@ -377,6 +378,20 @@ static void show_text(KpUi *ui, const uint8_t *text)
+ 		snprintf(buf, sizeof buf, "%s\n%s %d", (const char *)text, next ? (const char *)next : "", k->level);
+ 		text = (const uint8_t *)buf;
+ 	}
++	if (ui->single_slot) {
++		/* The letter between colour codes is the painted keyboard shortcut. */
++		size_t n = 0;
++		while (*text && n + 1 < sizeof plain) {
++			if (text[0] == 3 && text[1] != 0 && text[2] == 1) {
++				plain[n++] = text[1];
++				text += 3;
++			} else {
++				plain[n++] = *text++;
++			}
++		}
++		plain[n] = 0;
++		text = plain;
++	}
+ 	if (d->active < 0) return;
+ 	b = &ui->controls[d->active];
+ 	kp_ui_tooltip_over(ui, d->left + b->left, d->top - 1 + b->top, text, cost_line);
+diff --git a/native/kp_core/src/ui/kp_ui_console.c b/native/kp_core/src/ui/kp_ui_console.c
+index 4c6e50d..82fc3d4 100644
+--- a/native/kp_core/src/ui/kp_ui_console.c
++++ b/native/kp_core/src/ui/kp_ui_console.c
+@@ -208,7 +208,8 @@ static void menu_tooltip(KpUi *ui, int32_t b)
+ 	const KpUiControl *c = &ui->controls[b], *d = &ui->controls[c->parent];
+ 	if (ui->menu_hovered == b && ui->tooltip.visible) return;
+ 	ui->menu_hovered = b;
+-	kp_ui_tooltip_text(ui, d->left + c->right, d->top + c->top, kp_ui_tbl(ui, KP_UI_STAT_TXT, S_GAME_MENU));
++	const uint8_t *text = ui->single_slot ? (const uint8_t *)"Game Menu" : kp_ui_tbl(ui, KP_UI_STAT_TXT, S_GAME_MENU);
++	kp_ui_tooltip_text(ui, d->left + c->right, d->top + c->top, text);
+ }
+
+ /* MenuButtonHoverTooltip 0x4a6360 and MenuDialogHover 0x4a6480: the control under the cursor (none while paused). */
+diff --git a/native/kp_core/src/ui/kp_ui_gamemenu.c b/native/kp_core/src/ui/kp_ui_gamemenu.c
+index 0de5b36..e6195e2 100644
+--- a/native/kp_core/src/ui/kp_ui_gamemenu.c
++++ b/native/kp_core/src/ui/kp_ui_gamemenu.c
+@@ -158,6 +158,7 @@ static void network_game_menu(KpUi *ui, int32_t dialog)
+ 			kp_ui_callback(ui, network_menu_timer), ui->now);
+ 	}
+ }
++static void quit_handler(KpUi *ui, int32_t dialog);
+ static void quit_mission_handler(KpUi *ui, int32_t dialog);
+ static void options_menu_handler(KpUi *ui, int32_t dialog);
+ static void restart_handler(KpUi *ui, int32_t dialog);
+@@ -236,6 +237,10 @@ static void init_menu(KpUi *ui, int32_t dialog)
+ 	}
+ 	if ((ui->game->w->replay || ui->menus.multiplayer) && handler_of(ui) == game_menu_handler) network_game_menu(ui, dialog);
+ 	if (ui->single_slot && handler_of(ui) == game_menu_handler) phone_game_menu(ui, dialog);
++	if (ui->single_slot && handler_of(ui) == quit_handler) {
++		int32_t cancel = kp_ui_find_control(ui, dialog, ID_CANCEL);
++		if (cancel >= 0) kp_ui_set_control_text(ui, cancel, (const uint8_t *)"\x1b" "Cancel");
++	}
+ 	if (ui->single_slot && handler_of(ui) == restart_handler) {
+ 		static const char *const saved[] = { "Restart this mission?", "Your save will", "be overwritten." };
+ 		static const char *const fresh[] = { "Restart this mission?", "Start over from", "the beginning." };
+@@ -520,8 +525,13 @@ void kp_ui_game_menu(KpUi *ui, int which)
+ {
+ 	switch (which) {
+ 	case KP_UI_GAME_MENU: open_game_menu(ui); break;
+-	case KP_UI_GAME_MENU_HELP: open_help_menu(ui); break;
+-	case KP_UI_GAME_MENU_OPTIONS: open_options_menu(ui); break;
++	case KP_UI_GAME_MENU_HELP:
++		if (!ui->single_slot) open_help_menu(ui);
++		break;
++	case KP_UI_GAME_MENU_OPTIONS:
++		if (ui->single_slot) kp_ui_options_dialog(ui, KP_UI_OPTIONS_PHONE_GAME);
++		else open_options_menu(ui);
++		break;
+ 	case KP_UI_GAME_MENU_QUIT_MISSION: open_quit_mission(ui); break;
+ 	case KP_UI_GAME_MENU_QUIT: open_menu(ui, "rez\\quit.bin", quit_handler); break;
+ 	case KP_UI_GAME_MENU_SAVE: kp_ui_save_dialog(ui, 0); break;
+diff --git a/native/kp_core/src/ui/kp_ui_lines.c b/native/kp_core/src/ui/kp_ui_lines.c
+index 0fb3189..7897f29 100644
+--- a/native/kp_core/src/ui/kp_ui_lines.c
++++ b/native/kp_core/src/ui/kp_ui_lines.c
+@@ -189,6 +189,36 @@ static void follow_columns(KpUi *ui)
+ 	l->changed = 1;
+ }
+
++/* These instructions are strings in the campaign maps, not entries in the tips table. */
++static const uint8_t *touch_mission_hint(const uint8_t *text)
++{
++	static const struct { const char *original, *touch; } hints[] = {
++		{ "You can select multiple units by clicking",
++		  "TIP\nDouble-tap empty ground, then drag a box around your units.\n"
++		  "Double-tap an already selected unit to select nearby units of the same type." },
++		{ "Select a unit and right-click on",
++		  "TIP\nSelect a unit, then double-tap a Shield Battery to recharge its shields.\n"
++		  "Or select the battery, tap Recharge Shields and choose an area." },
++		{ "Carrier and click",
++		  "TIP\nCarriers need Interceptors to attack. Select a Carrier and tap Build Interceptor to add more." },
++		{ "Click on the Build Structure button",
++		  "Select an SCV. Tap the basic construction button, then tap Supply Depot. "
++		  "Tap a spot on the ground and confirm with Place." },
++		{ "Click on the Build SCV button",
++		  "Select the Command Center and tap Build SCV." },
++		{ "You can click with the Right Mouse",
++		  "TIP\nSelect a unit, then double-tap an enemy to attack or a mineral patch to gather.\n"
++		  "To move to empty ground, tap Move and then tap the destination." },
++		{ "After receiving a transmission, you can use",
++		  "TIP\nTap the minimap to jump to a different part of the battlefield." },
++	};
++	if (!text) return NULL;
++	for (size_t i = 0; i < sizeof hints / sizeof *hints; i++) {
++		if (strstr((const char *)text, hints[i].original)) return (const uint8_t *)hints[i].touch;
++	}
++	return text;
++}
++
+ void kp_ui_lines_add(KpUi *ui, const uint8_t *text, uint8_t colour, uint32_t expiry, uint8_t flag)
+ {
+ 	KpUiLines *l = &ui->lines;
+@@ -412,7 +442,9 @@ void kp_ui_game_event(KpUi *ui, int64_t kind, int64_t a, int64_t b, int64_t c, c
+ 	}
+ 	case KP_EVENT_TRIGGER_TEXT: /* Display Text 0x4b6300, Transmission 0x4b60e0: with subtitles or the action's flag */
+ 		if (ui->game != NULL && ((ui->options & KP_UI_OPTION_SUBTITLES) || c)) {
+-			kp_ui_lines_add(ui, (const uint8_t *)kp_map_string(ui->game, a), TRIGGER_COLOUR, ui->now + (uint32_t)b, 1);
++			const uint8_t *message = (const uint8_t *)kp_map_string(ui->game, a);
++			if (ui->single_slot) message = touch_mission_hint(message);
++			kp_ui_lines_add(ui, message, TRIGGER_COLOUR, ui->now + (uint32_t)b, 1);
+ 		}
+ 		break;
+ 	case KP_EVENT_TRIGGER_SKIP: /* 0x4bda80: the trigger texts and the trigger portrait end */
+diff --git a/native/kp_core/src/ui/kp_ui_options.c b/native/kp_core/src/ui/kp_ui_options.c
+index d5ae97d..c8a5871 100644
+--- a/native/kp_core/src/ui/kp_ui_options.c
++++ b/native/kp_core/src/ui/kp_ui_options.c
+@@ -557,6 +557,51 @@ static const uint16_t MISSION_TIPS[66] = { 0xffff, 1, 2, 4, 8, 0xb, 0xe, 0x11, 0
+ 	0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0xffff, 0x60, 0x61, 0xffff, 0x62, 0x63, 0x63,
+ 	0x63, 0x63, 0x63, 0x63, 0x64, 0x65, 0x66, 0x67, 0xffff, 0xffff, 0xffff, 0 };
+
++/* Keep the original tip numbering for saved tip positions and campaign starts. */
++static const char *const TOUCH_TIPS[TIPS_EXPANSION + 1] = {
++	[1] = "Tap a unit to select it. Tap empty ground to clear your selection. Use Next Tip to see more tips.",
++	[2] = "Select a unit and double-tap an enemy to attack. Select a worker and double-tap a mineral patch to gather minerals.",
++	[3] = "Spread two fingers to zoom in on the battlefield. Pinch them together to zoom out.",
++	[5] = "Touch and hold a command button to see its name and cost.",
++	[6] = "To start the mission again, open Menu and choose Restart.",
++	[8] = "Select Terran infantry and double-tap a Bunker to load them. The infantry can fire from inside, where they are protected.",
++	[10] = "To queue up to five units, select the building that trains them and tap each unit's training button.",
++	[15] = "To cancel a queued unit, tap its icon in the construction queue.",
++	[16] = "Tap the minimap to jump to a different part of the battlefield.",
++	[17] = "Terran Dropships are built at Starports. Select the units you want to transport, then double-tap the Dropship to load them.",
++	[18] = "Drag one finger across the battlefield to move the view.",
++	[20] = "Most Terran buildings can fly. Tap Lift Off to take off. Tap Land and choose a landing site.",
++	[22] = "Open Menu, then Options, to adjust the music and effects volumes.",
++	[24] = "Open Menu, then Options, to set the game speed to Slow, Medium, or Fast.",
++	[25] = "You can change the game speed during a mission. Try Slow when you need more time to plan your next orders.",
++	[27] = "To select just one unit from a group, tap its picture in the unit panel.",
++	[31] = "Tap Unload All, then tap an unloading area. To unload one passenger, tap its picture in the unit panel.",
++	[34] = "Drag on the minimap to move the view quickly across the battlefield.",
++	[36] = "To add another friendly unit to your group, double-tap that unit while the group is selected.",
++	[37] = "The game saves your progress automatically. Choose Continue from the main menu to return to your last game.",
++	[38] = "Upgrade Overlords at the Lair or Hive to carry units. Select the units, then double-tap the upgraded Overlord to load them.",
++	[39] = "Choose Random Map from the main menu to play a skirmish outside the campaigns.",
++	[40] = "Use Show Tips at Startup in the in-game Options to choose whether tips appear when a mission starts.",
++	[42] = "To select a group, double-tap empty ground, then drag a box around the units.",
++	[49] = "When placing a building, tap its location, then tap Place to build it or Cancel to back out.",
++	[55] = "Music and effects volumes can be adjusted independently in Options.",
++	[57] = "Choose Main Menu from the in-game menu to leave the mission and keep your progress for Continue.",
++	[61] = "The rectangle on the minimap shows which part of the battlefield you are viewing.",
++	[62] = "To replace a Reaver's Scarabs, select the Reaver and tap Build Scarab.",
++	[65] = "Double-tap an already selected friendly unit to select nearby units of the same type.",
++	[67] = "Double-tap empty ground and drag to select several units at once, including different unit types.",
++	[68] = "Select two High Templars and tap Archon Warp to merge them into an Archon.",
++	[69] = "Tap a selected unit's animated portrait to center the view on that unit.",
++	[71] = "Select several units together to give them the same order from the command buttons.",
++	[73] = "Tap the minimap to check distant parts of the battlefield without changing your selection.",
++	[74] = "Select a Carrier and tap Build Interceptor to replace its interceptors.",
++	[75] = "Tap empty ground once to clear the current selection before choosing another unit.",
++	[79] = "Tap the Cancel button at the bottom right to leave a command or building placement.",
++	[81] = "To attack-move, select your forces, tap Attack, then tap the destination. They will engage enemies on the way.",
++	[85] = "Select your units and tap Hold Position to keep them in place while they attack enemies in range.",
++	[87] = "Select two Dark Templars and tap Dark Archon Meld. Dark Archons can take control of enemy units with Mind Control.",
++};
++
+ static void show_tip(KpUi *ui, int32_t dialog, int step)
+ {
+ 	/* ShowTip 0x4b5000: the next or previous tip, wrapping; the larger font when it fits */
+@@ -568,7 +613,8 @@ static void show_tip(KpUi *ui, int32_t dialog, int step)
+ 	else if (ui->tip_index == 0) ui->tip_index = last;
+ 	if (t < 0) return;
+ 	c = &ui->controls[t];
+-	c->text = kp_ui_tbl(ui, KP_UI_TIPS, ui->tip_index);
++	const char *touch_tip = ui->single_slot ? TOUCH_TIPS[ui->tip_index] : NULL;
++	c->text = touch_tip ? (const uint8_t *)touch_tip : kp_ui_tbl(ui, KP_UI_TIPS, ui->tip_index);
+ 	(void)kp_ui_text_select_font(&ui->text, ui->fonts[FONT_SLOT_TIP], ui->font_sizes[FONT_SLOT_TIP]);
+ 	width = c->text != NULL ? (uint16_t)kp_ui_text_width(&ui->text, c->text) : 0;
+ 	area = ui->text.max_height != 0 ? ((c->bottom - c->top) / ui->text.max_height - 1) * (c->right - c->left) : 0;
+@@ -584,7 +630,7 @@ static void draw_tip(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const int16
+ 	(void)x;
+ 	(void)y;
+ 	(void)clip;
+-	if (c->text == NULL) return;
++	if (c->text == NULL || kp_ui_web_modeless_text(ui, c)) return;
+ 	kp_ui_select_control_font(ui, c);
+ 	ui->text.flags = FORMAT_TIP;
+ 	kp_ui_select_color(&ui->text, COLOUR_TIP);
+diff --git a/native/kp_core/src/ui/kp_ui_status.c b/native/kp_core/src/ui/kp_ui_status.c
+index 184d0f2..8b49970 100644
+--- a/native/kp_core/src/ui/kp_ui_status.c
++++ b/native/kp_core/src/ui/kp_ui_status.c
+@@ -1588,7 +1588,7 @@ static void status_tooltip(KpUi *ui, int32_t k)
+ 		format_s(buf, TOOLTIP_TEXT, stat_txt(ui, S_UNLOAD), c->slot.unit ? unit_name(ui, c->slot.unit) : NULL);
+ 		tooltip_at(ui, c, (const uint8_t *)buf);
+ 	} else if (c->id >= C_BOX_FIRST && c->id <= C_BOX_LAST) {
+-		tooltip_at(ui, c, stat_txt(ui, S_SELECT));
++		tooltip_at(ui, c, ui->single_slot ? (const uint8_t *)"Tap to select this unit" : stat_txt(ui, S_SELECT));
+ 	} else {
+ 		kp_ui_tooltip_hide(ui);
+ 	}
