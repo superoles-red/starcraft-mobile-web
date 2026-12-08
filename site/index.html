@@ -23,7 +23,9 @@
     <progress id="import-progress" hidden max="1" aria-label="Импорт архива"></progress>
     <button id="reopen" type="button" hidden>Открыть игру</button>
   </main>
-  <canvas id="canvas" tabindex="-1" draggable="false" hidden aria-label="StarCraft"></canvas>
+  <div id="game-viewport">
+    <canvas id="canvas" tabindex="-1" draggable="false" hidden aria-label="StarCraft"></canvas>
+  </div>
   <div id="safe-area" aria-hidden="true"></div>
   <script type="module" src="./launch.js"></script>
 </body>

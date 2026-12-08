@@ -1,0 +1,111 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -2658,6 +2658,7 @@
+ 	mission_text(f, entry);
+ 	mission_speech(f, entry);
+ 	kp_session_start_defaults(&st);
++	st.restore_saved_speed = f->ui && f->ui->single_slot;
+ 	if (f->playing_replay) { /* Load Replay's game (StartGame 0x443f40 from the file) */
+ 		const KpMission *m = &f->session->host.data.mission;
+ 		if (!f->replay_play || kp_session_replay_start(&st, f->replay_play) != 0) {
+@@ -2678,8 +2679,12 @@
+ 		st.seed = KP_APP_SEED;
+ 		st.mission_index = entry->index;
+ 		st.expansion = f->has_run ? f->run.expansion : 0;
+-		/* the player's speed starts each game (0x4bb360 passes 0x6d3130) */
+-		if (!keeps_originals(f)) st.speed = (int)f->profile->settings.game_speed + 1;
++		/* The web launcher starts new games on Medium. Loading an existing game restores its own speed. */
++		if (!keeps_originals(f)) {
++			int speed = (int)f->profile->settings.game_speed;
++			if (st.restore_saved_speed && !f->load_on_start[0]) speed = KP_UI_PHONE_SPEED_MEDIUM;
++			st.speed = speed + 1; /* Game indices are zero-based, the clock starts at 1. */
++		}
+ 		st.record = 1; /* every game's commands for its LastReplay */
+ 		if (custom) { /* a custom map's game: row 0, the lobby's setup, the glue's expansion byte (0x457510) */
+ 			st.mission_index = 0;
+diff --git a/native/kp_app/kp_session.c b/native/kp_app/kp_session.c
+--- a/native/kp_app/kp_session.c
++++ b/native/kp_app/kp_session.c
+@@ -251,6 +251,7 @@
+ 	KpError err;
+ 	FirstTurn first;
+ 	kp_clock_init(&s->clock, start->speed, start->max_catchup);
++	s->restore_saved_speed = start->restore_saved_speed;
+ 	if (start_turns(s, start) != 0) {
+ 		fail(s, "replay: out of memory");
+ 		return -1;
+@@ -1414,7 +1415,8 @@
+ 		}
+ 	}
+ 	s->tick = kp_scalar(s->g, KP_TURN) - s->start_turn;
+-	kp_scalar_set(s->g, KP_SPEED, game_speed(s->clock.speed)); /* the player's speed, not the saved game's */
++	if (s->restore_saved_speed) follow_speed(s);
++	kp_scalar_set(s->g, KP_SPEED, game_speed(s->clock.speed));
+ 	kp_clock_reset(&s->clock);
+ 	s->loads++;
+ 	if (camp) *camp = c;
+diff --git a/native/kp_app/kp_session.h b/native/kp_app/kp_session.h
+--- a/native/kp_app/kp_session.h
++++ b/native/kp_app/kp_session.h
+@@ -87,6 +87,7 @@
+ 	int64_t objectives[8];
+ 	int objective_count;
+ 	int speed, max_catchup; /* 0: the clock's defaults */
++	int restore_saved_speed; /* loads use the save's speed when set */
+ 	int record; /* the game's commands recorded for its replay (kp_session_replay_file) */
+ 	/* a replay's playback (StartGame 0x443f40 step 13): its commands fed from the record, the live commands filtered,
+ 	 * full vision; the file is only read during kp_session_start (seed, expansion, speed and mission come from the
+@@ -118,6 +119,7 @@
+ 	KpHostGame host;
+ 	KpGame *g; /* host.g, NULL when the game did not start */
+ 	KpClock clock;
++	int restore_saved_speed;
+ 	KpTurns turns; /* where the steps' commands come from: the queued ones, or a replay's record and its live ones */
+ 	int64_t tick;  /* logical steps since the game's start (its turns: a paused game's step runs one too) */
+ 	int64_t loads; /* saves loaded: the presentation restarts its motion when this changes */
+@@ -281,8 +283,9 @@
+  * KP_SAVE_LOADABLE or the refusal with err's message. One that passes can still be refused by kp_save_load (its state
+  * does not fit the mission's game): that is KP_SAVE_DAMAGED. */
+ int kp_save_check(const uint8_t *save, size_t size, const KpSaveIdentity *id, KpError *err);
+-/* Restores a save into the session's game (Manager:load: the queued commands, the tick, the player's speed, loads
+- * counted); the campaign and presentation it carried. -1 with err and the game unchanged. */
++/* Restores the game, queued commands, tick and load count, as well as the campaign and presentation.
++ * By default the player's speed is kept. A session with restore_saved_speed uses the speed in the save.
++ * -1 with err and the game unchanged. */
+ int kp_save_load(KpSession *s, const uint8_t *save, size_t size, const KpSaveIdentity *id, KpSaveCampaign *camp,
+ 	KpSavePresentation *pres, KpError *err);
+ /* A presentation value by name, or fallback. */
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -479,6 +479,7 @@
+  * trigger's camera pan and the saved screen positions. */
+ #define KP_UI_SCROLL_SPEED 3          /* the options' default scroll speeds */
+ #define KP_UI_SPEED_MAX 6             /* the speed options' sliders, from 0 (InitSpeedSlider 0x49f240) */
++#define KP_UI_PHONE_SPEED_MEDIUM (KP_UI_SPEED_MAX - 1)
+ typedef struct {
+ 	uint32_t step;                    /* 0x6a5eec: the acceleration, 0..6 */
+ 	int32_t dx, dy;                   /* 0x6a5ee4, 0x6a5ee8: the last direction */
+diff --git a/native/kp_core/src/ui/kp_ui_options.c b/native/kp_core/src/ui/kp_ui_options.c
+--- a/native/kp_core/src/ui/kp_ui_options.c
++++ b/native/kp_core/src/ui/kp_ui_options.c
+@@ -621,7 +621,7 @@
+ }
+ 
+ /* The original slider, check box, radio and button controls combined in one game menu. */
+-static const uint8_t PHONE_SPEED[] = { KP_UI_SPEED_MAX / 2, KP_UI_SPEED_MAX - 1, KP_UI_SPEED_MAX };
++static const uint8_t PHONE_SPEED[] = { KP_UI_SPEED_MAX / 2, KP_UI_PHONE_SPEED_MEDIUM, KP_UI_SPEED_MAX };
+ #define ID_PHONE_SPEED_FIRST 4
+ 
+ static void phone_settings_radio(KpUi *ui, int32_t dialog)
+@@ -637,7 +637,8 @@
+ 		c->draw = kp_ui_type_draw(3);
+ 		c->interact = kp_ui_type_interact(3);
+ 		c->text = (const uint8_t *)labels[i];
+-		c->words36[0] = (uint16_t)(i == (speed <= PHONE_SPEED[0] + 1u ? 0 : speed < PHONE_SPEED[2] ? 1 : 2));
++		/* A legacy save can hold an intermediate speed. Keep it until the player picks a mode. */
++		c->words36[0] = (uint16_t)(speed == PHONE_SPEED[i]);
+ 		pause_rect(c, (int16_t)(15 + i * 81), 206, 76, 34);
+ 	}
+ }

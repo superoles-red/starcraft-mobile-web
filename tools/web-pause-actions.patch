@@ -1,0 +1,78 @@
+--- a/native/kp_core/src/ui/kp_ui_gamemenu.c
++++ b/native/kp_core/src/ui/kp_ui_gamemenu.c
+@@ -176,10 +176,6 @@
+ 
+ static void phone_game_menu(KpUi *ui, int32_t dialog)
+ {
+-	static const struct {
+-		int16_t id;
+-		const char *text;
+-	} actions[] = { { 3, "oOptions" }, { 5, "jMission Objectives" }, { 6, "mMain Menu" }, { ID_PAUSE, "rRestart" } };
+ 	int32_t restart = kp_ui_find_control(ui, dialog, ID_PAUSE);
+ 	int32_t title = kp_ui_find_control(ui, dialog, -1);
+ 	hide(ui, dialog, ID_SAVE);
+@@ -188,21 +184,23 @@
+ 	hide(ui, dialog, ID_RESUME);
+ 	if (restart >= 0) kp_ui_show_control(ui, restart);
+ 	if (title >= 0) pause_rect(&ui->controls[title], 40, 12, 184, 28);
+-	for (int16_t k = 0; k < 4; k++)
+-		pause_button(ui, dialog, actions[k].id, 20, (int16_t)(48 + k * 56), 224, 44, actions[k].text);
++	pause_button(ui, dialog, 3, 20, 48, 224, 44, "oOptions");
++	pause_button(ui, dialog, 5, 20, 102, 224, 44, "jMission Objectives");
++	pause_button(ui, dialog, ID_PAUSE, 20, 156, 107, 44, "rRestart");
++	pause_button(ui, dialog, 6, 137, 156, 107, 44, "mMain Menu");
+ 	pause_button(ui, dialog, ID_CANCEL, 220, 5, 35, 38, "\x1bX");
+ }
+ 
+-static void phone_confirmation(KpUi *ui, int32_t dialog, const char *const lines[3], const char *button)
++static void phone_confirmation(KpUi *ui, int32_t dialog, const char *const lines[3])
+ {
+ 	int i = 0;
+ 	for (int32_t k = ui->controls[dialog].child; k >= 0 && i < 3; k = ui->controls[k].next) {
+ 		if (ui->controls[k].id != -1) continue;
+-		pause_rect(&ui->controls[k], 12, (int16_t)(58 + i * 24), 240, 24);
++		pause_rect(&ui->controls[k], 12, (int16_t)(24 + i * 27), 240, 24);
+ 		kp_ui_set_control_text(ui, k, (const uint8_t *)lines[i++]);
+ 	}
+-	pause_button(ui, dialog, ID_OK, 20, 153, 224, 47, button);
+-	pause_button(ui, dialog, ID_CANCEL, 20, 214, 224, 47, "\x1b" "Cancel");
++	pause_button(ui, dialog, ID_OK, 20, 120, 107, 44, "yYes");
++	pause_button(ui, dialog, ID_CANCEL, 137, 120, 107, 44, "nNo");
+ }
+ 
+ static void init_menu(KpUi *ui, int32_t dialog)
+@@ -224,12 +222,12 @@
+ 	if (ui->single_slot && handler_of(ui) == game_menu_handler) phone_game_menu(ui, dialog);
+ 	if (ui->single_slot && handler_of(ui) == restart_handler) {
+ 		static const char *const saved[] = { "Restart this mission?", "Your save will", "be overwritten." };
+-		static const char *const fresh[] = { "Restart this mission?", "", "" };
+-		phone_confirmation(ui, dialog, ui->slot_available ? saved : fresh, "rRestart");
++		static const char *const fresh[] = { "Restart this mission?", "Start over from", "the beginning." };
++		phone_confirmation(ui, dialog, ui->slot_available ? saved : fresh);
+ 	}
+ 	if (ui->single_slot && handler_of(ui) == quit_mission_handler) {
+-		static const char *const labels[] = { "Return to the", "Main Menu?", "Progress is saved." };
+-		phone_confirmation(ui, dialog, labels, "mMain Menu");
++		static const char *const labels[] = { "Return to Main Menu?", "Your current progress", "will be saved." };
++		phone_confirmation(ui, dialog, labels);
+ 	}
+ 	if (handler_of(ui) == quit_mission_handler) hide(ui, dialog, ID_OBSERVER);
+ 	if (handler_of(ui) == options_menu_handler) {
+@@ -245,6 +243,17 @@
+ 	int32_t self = (int32_t)(d - ui->controls);
+ 	if (e->type == KP_UI_USER) {
+ 		switch (e->code) {
++		case KP_UI_RECENTRE:
++			if (ui->single_slot && (handler_of(ui) == game_menu_handler ||
++				handler_of(ui) == restart_handler || handler_of(ui) == quit_mission_handler)) {
++				const uint16_t height = handler_of(ui) == game_menu_handler ? 224 : 184;
++				/* Draw the native tile frame in the compact portion of the allocated BIN bitmap. */
++				d->bitmap.h = height;
++				d->image_h = height;
++				d->words36[1] = height;
++				d->bottom = (int16_t)(height - 1);
++			}
++			break;
+ 		case KP_UI_CREATE: init_menu(ui, self); break;
+ 		case KP_UI_DESTROY: /* MenuDialogDestroy 0x47b940 */
+ 			kp_ui_close_modeless(ui, 0);

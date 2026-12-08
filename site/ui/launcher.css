@@ -19,6 +19,23 @@ body:has(#canvas:not([hidden])) {
   -webkit-touch-callout: none;
 }
 
+#game-viewport {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  pointer-events: none;
+}
+
+@media (display-mode: standalone) {
+  #game-viewport {
+    position: fixed;
+  }
+}
+
+.installed-game #game-viewport {
+  position: fixed;
+}
+
 #canvas {
   position: absolute;
   inset: 0;
@@ -27,6 +44,7 @@ body:has(#canvas:not([hidden])) {
   height: 100dvh;
   display: block;
   outline: none;
+  pointer-events: auto;
   touch-action: none;
   -webkit-user-select: none;
   user-select: none;
@@ -45,7 +63,10 @@ body:has(#canvas:not([hidden])) {
 }
 
 #launcher {
+  position: relative;
+  z-index: 1;
   box-sizing: border-box;
+  background: black;
   min-height: 100%;
   display: grid;
   align-content: center;
