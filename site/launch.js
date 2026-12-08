@@ -384,7 +384,9 @@ async function launch(mission = '') {
 
 // Keep Safari's page gestures out of the game, including its HTML menus.
 // SDL still receives the pointer events it uses for game gestures.
-canvas.addEventListener('touchstart', event => event.preventDefault(), { passive: false });
+canvas.addEventListener('touchstart', event => {
+  if (event.cancelable) event.preventDefault();
+}, { passive: false });
 for (const type of ['gesturestart', 'gesturechange', 'gestureend', 'dblclick', 'contextmenu', 'selectstart', 'dragstart']) {
   document.addEventListener(type, event => {
     if (!canvas.hidden) event.preventDefault();

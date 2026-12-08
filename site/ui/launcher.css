@@ -219,13 +219,15 @@ body:has(#canvas:not([hidden])) {
 
 .game-build-actions {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
   display: flex;
+  justify-content: space-between;
   gap: 10px;
+  pointer-events: none;
+}
+.game-build-actions button {
+  min-width: clamp(88px, 24vmin, 148px);
   pointer-events: auto;
 }
-.game-build-actions button { min-width: clamp(88px, 24vmin, 148px); }
 .game-build-actions button:disabled { opacity: .55; }
 
 .game-mission {
@@ -461,3 +463,21 @@ body:has(#canvas:not([hidden])) {
 }
 .game-menu-label[data-kind*="warning"] { color: #ff8984; }
 .game-menu-label[data-kind*="unit"] { color: #e1eef4; }
+.game-menu-label[data-kind*="metadata"] { color: #d7dfec; }
+.game-menu-label[data-kind*="healthy"] { color: #9aed8a; }
+.game-menu-label[data-kind*="metadata warning"] { color: #ff8984; }
+.game-menu-label[data-kind*="damaged"] { color: #ffe19c; }
+.game-menu-label[data-kind="hud menu"] { color: #f4d876; }
+.game-menu-label[data-kind="hud log"],
+.game-menu-label[data-kind="hud notice"] {
+  display: grid;
+  align-content: safe end;
+  text-align: center;
+  font-size: clamp(13px, 3.55vmin, 17px);
+  line-height: 1.23;
+  white-space: pre-line;
+  overflow: hidden;
+  color: #e0e8ef;
+  text-shadow: 0 1px 2px #000, 0 1px 6px #000;
+}
+.game-menu-label[data-kind="hud notice"] { color: #ffd6a2; }

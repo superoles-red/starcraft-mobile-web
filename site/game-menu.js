@@ -5,6 +5,8 @@ const labelStyles = [
   'button', 'accent', 'disabled', 'body', 'body left', 'body transcript',
   'hud resource', 'hud resource warning', 'hud unit', 'back-arrow',
   'positive', 'button single-line', 'pause-close',
+  'hud log', 'hud notice',
+  'hud metadata', 'hud metadata healthy', 'hud metadata warning', 'hud metadata damaged', 'hud menu',
 ];
 const plainText = text => text.replace(/[\x01-\x08\x0b-\x1f]/g, '').trim();
 
@@ -74,10 +76,12 @@ export function createGameMenu(canvas) {
 
   return {
     randomMap,
-    placement(active, valid, bottom) {
+    placement(active, valid, left, right, bottom) {
       buildActions.hidden = !active;
       if (active) {
         placeBuilding.disabled = !valid;
+        buildActions.style.left = `${left * 100}%`;
+        buildActions.style.right = `${right * 100}%`;
         buildActions.style.bottom = `${bottom * 100}%`;
       }
       const next = active ? buildAction : 0;
@@ -96,6 +100,9 @@ export function createGameMenu(canvas) {
       text = plainText(text);
       const body = style >= 3 && style < 6;
       const kind = labelStyles[style];
+      const shieldAndHealth = kind.startsWith('hud metadata') && /^\d+\/\d+ \d+\/\d+$/.test(text);
+      if (shieldAndHealth) text = text.replace(' ', '\u2009·\u2009');
+      if (kind === 'hud log') text = text.split('\n').map(line => line.trim()).filter(Boolean).join('\n');
       let node = labels.children[count++];
       if (!node) {
         node = element('div', 'game-menu-label');
@@ -106,7 +113,7 @@ export function createGameMenu(canvas) {
       node.hidden = false;
       place(node, x, y, w, h);
       if (kind === 'back-arrow') return;
-      if (body) {
+      if (body || kind === 'hud log' || kind === 'hud notice') {
         if (node.dataset.size) {
           node.style.fontSize = '';
           delete node.dataset.size;
@@ -119,8 +126,13 @@ export function createGameMenu(canvas) {
       const panelWidth = (viewWidth || canvas.clientWidth) * w / width;
       if (style >= 6 && style <= 8) {
         const isUnit = style === 8;
-        const usable = panelWidth / Math.max(1, text.length * (isUnit ? 0.53 : 0.57));
-        size = Math.max(10, Math.min(16, Math.floor(usable)));
+        const usable = (panelWidth - 3) / Math.max(1, text.length * (isUnit ? 0.53 : 0.57));
+        size = Math.max(10, Math.min(isUnit ? 16 : 19, Math.floor(usable)));
+      } else if (kind.startsWith('hud metadata')) {
+        size = Math.max(9, Math.min(13, Math.floor(cssHeight)));
+        if (shieldAndHealth) size = Math.max(9, Math.min(size, Math.floor((panelWidth + 3) / (text.length * 0.49))));
+      } else if (kind === 'hud menu') {
+        size = Math.max(12, Math.min(17, Math.round(cssHeight * 0.54)));
       } else if (kind === 'button single-line') {
         size = Math.min(size, Math.floor((panelWidth - 8) / (text.length * 0.63)));
       } else if (kind === 'pause-close') {
