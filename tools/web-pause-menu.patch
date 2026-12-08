@@ -1,0 +1,486 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index b48d750..276624f 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -4808,6 +4808,7 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
+ #ifdef __EMSCRIPTEN__
+ 	if (f->launcher) {
+ 		f->ui->single_slot = 1;
++		f->ui->launcher_touch = (uint8_t)launcher_touch();
+ 		kp_glue_init(&f->glue, f->ui, f->profile, now_ms(f));
+ 		f->glue_on = 1;
+ 		f->ui->menus.expansion = launcher_option("expansion");
+@@ -4819,7 +4820,6 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
+ 			f->ui->map_shuffle = (uint32_t)launcher_shuffle();
+ 			f->ui->import_file = NULL; /* only the maps mounted by the host */
+ 			launcher_history(f);
+-			f->ui->launcher_touch = (uint8_t)launcher_touch();
+ 			for (int i = 0; i < KP_UI_LAUNCHER_MOVIE_COUNT; i++)
+ 				if (f->host.cine_has(f->host.ctx, LAUNCHER_MOVIES[i])) f->ui->launcher_movies |= (uint8_t)(1u << i);
+ 			f->glue.cinematics = f->ui->launcher_movies != 0;
+diff --git a/native/kp_app/kp_hud.c b/native/kp_app/kp_hud.c
+index 21bdfe3..338741c 100644
+--- a/native/kp_app/kp_hud.c
++++ b/native/kp_app/kp_hud.c
+@@ -555,8 +555,10 @@ static int32_t panel_at(const KpUi *ui, const KpCanvas *c, int32_t lx, int32_t l
+ 	for (d = ui->open; d >= 0; d = ui->controls[d].next) {
+ 		const KpUiControl *k = &ui->controls[d];
+ 		int32_t px, py;
+-		if (kp_canvas_place(c, d, &px, &py) && lx >= px && lx <= px + k->right - k->left && ly >= py
+-			&& ly <= py + k->bottom - k->top) {
++		int32_t w = d == c->pause.dialog ? c->pause.w : k->right - k->left + 1;
++		int32_t h = d == c->pause.dialog ? c->pause.h : k->bottom - k->top + 1;
++		if (c->pause.dialog >= 0 && c->pause.dialog != d) continue;
++		if (kp_canvas_place(c, d, &px, &py) && lx >= px && lx < px + w && ly >= py && ly < py + h) {
+ 			return d;
+ 		}
+ 	}
+@@ -590,6 +592,7 @@ int kp_hud_touch_target(KpHud *h, int32_t lx, int32_t ly, int64_t cam_x, int64_t
+ 			if (alpha == CONSOLE_A) return KP_TOUCH_PANEL;
+ 		}
+ 	}
++	if (ui->modeless >= 0 && ui->single_slot) return KP_TOUCH_PANEL;
+ 	if (lx >= ui->view_w || ly >= ui->view_h) return KP_TOUCH_PANEL; /* below the game view */
+ 	kp_ui_set_screen(ui, (int32_t)cam_x, (int32_t)cam_y);
+ 	switch (kp_ui_touch_target(ui, lx, ly)) {
+@@ -623,8 +626,17 @@ static int hud_point(const KpHud *h, int32_t d, int32_t lx, int32_t ly, int32_t
+ 	if (!h->has_composed) return 0;
+ 	if (d >= 0 && kp_canvas_place(h->canvas, d, &px, &py)) {
+ 		const KpUiControl *k = &h->ui->controls[d];
+-		*x = k->left + lx - px;
+-		*y = k->top + ly - py;
++		if (d == h->canvas->pause.dialog) {
++			*x = k->left + kp_floor_div((lx - px) * k->bitmap.w, h->canvas->pause.w);
++			*y = k->top + kp_floor_div((ly - py) * k->bitmap.h, h->canvas->pause.h);
++		} else {
++			*x = k->left + lx - px;
++			*y = k->top + ly - py;
++		}
++		return -1;
++	}
++	if (h->canvas->pause.dialog >= 0 && is_open(h->ui, h->canvas->pause.dialog)) {
++		*x = *y = -1;
+ 		return -1;
+ 	}
+ 	if (lx >= 0 && ly >= 0 && lx < h->canvas->w && ly < h->canvas->h) {
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index c705a1b..41aa60d 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -2015,7 +2015,7 @@ void kp_ui_game_menu(KpUi *ui, int which);
+ /* The options dialogs (kp_ui_options.c): OpenSoundOptions 0x49ed20, OpenSpeedOptions 0x49f060, OpenVideoOptions
+  * 0x4be5c0; ApplyVolumeOptions 0x49ea60. */
+ enum { KP_UI_OPTIONS_SPEED = 1, KP_UI_OPTIONS_SOUND, KP_UI_OPTIONS_VIDEO, KP_UI_OPTIONS_TIPS, KP_UI_OPTIONS_TIPS_AUTOMATIC,
+-	KP_UI_OPTIONS_NETWORK };
++	KP_UI_OPTIONS_NETWORK, KP_UI_OPTIONS_PHONE_GAME };
+ void kp_ui_options_dialog(KpUi *ui, int which);
+ /* The save and load dialogs (kp_ui_saveload.c): OpenSaveGameDialog 0x49b0b0 / OpenLoadGameDialog 0x49af50 (load =
+  * 1); the wait box of SaveGameFile 0x498d20 around the host's save. */
+@@ -2939,6 +2939,7 @@ void kp_ui_canvas_screen(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int
+  * blend colour's effects.steady entry (the HD picture mixes its colour). */
+ #define KP_UI_CANVAS_BLEND_A 128
+ void kp_ui_canvas_dialog(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int32_t y);
++void kp_ui_canvas_scaled_dialog(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int32_t y, int32_t w, int32_t h);
+ void kp_ui_canvas_blend_row(const KpUi *ui, uint8_t out[256]);
+ /* The layers over the game view (the text lines, the tooltip, the drag box, the command marker) are drawn opaque with
+  * this opacity, which the render
+diff --git a/native/kp_core/src/ui/kp_ui_canvas.c b/native/kp_core/src/ui/kp_ui_canvas.c
+index 77beb97..3cfd03a 100644
+--- a/native/kp_core/src/ui/kp_ui_canvas.c
++++ b/native/kp_core/src/ui/kp_ui_canvas.c
+@@ -1068,6 +1068,22 @@ void kp_ui_canvas_dialog(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int
+ 	(void)compose_dialog(ui, c, dialog, x, y, &owners);
+ }
+ 
++/* The web pause windows use the same indexed art and transparency as the original panel. */
++void kp_ui_canvas_scaled_dialog(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int32_t y, int32_t w, int32_t h)
++{
++	const KpUiSurface *s = &ui->controls[dialog].bitmap;
++	if (!s->pixels || w <= 0 || h <= 0) return;
++	c->seq++;
++	translucent_begin(ui, c);
++	for (int32_t j = 0; j < h; j++) {
++		const uint8_t *row = s->pixels + (size_t)(j * s->h / h) * s->w;
++		for (int32_t i = 0; i < w; i++) {
++			uint8_t v = row[i * s->w / w];
++			if (v != 0) put_blended(ui, c, x + i, y + j, v, OPAQUE);
++		}
++	}
++}
++
+ void kp_ui_canvas_screen(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int32_t y)
+ {
+ 	const uint16_t *owners;
+diff --git a/native/kp_core/src/ui/kp_ui_gamemenu.c b/native/kp_core/src/ui/kp_ui_gamemenu.c
+index 40a3d28..020ee50 100644
+--- a/native/kp_core/src/ui/kp_ui_gamemenu.c
++++ b/native/kp_core/src/ui/kp_ui_gamemenu.c
+@@ -11,6 +11,7 @@
+ #include "kp_game.h"
+ #include "kp_gametype.h"
+ #include "kp_ids.h"
++#include "kp_ui_pause_layout.h"
+ 
+ #define ID_OK (-2)
+ #define ID_CANCEL (-3)
+@@ -46,6 +47,7 @@ typedef void (*Handler)(KpUi *ui, int32_t dialog);
+ static void open_game_menu(KpUi *ui);
+ static void open_abort_menu(KpUi *ui);
+ static void open_help_menu(KpUi *ui);
++static void open_quit_mission(KpUi *ui);
+ 
+ /* --- the pause (0x47cbb0, 0x47cc10): a single player's game stands while a modeless dialog is open --- */
+ 
+@@ -172,6 +174,37 @@ static void quit_label(KpUi *ui, int32_t dialog)
+ 	if (label >= 0 && quit >= 0) kp_ui_set_control_text(ui, quit, ui->controls[label].text);
+ }
+ 
++static void phone_game_menu(KpUi *ui, int32_t dialog)
++{
++	static const struct {
++		int16_t id;
++		const char *text;
++	} actions[] = { { 3, "oOptions" }, { 5, "jMission Objectives" }, { 6, "mMain Menu" }, { ID_PAUSE, "rRestart" } };
++	int32_t restart = kp_ui_find_control(ui, dialog, ID_PAUSE);
++	int32_t title = kp_ui_find_control(ui, dialog, -1);
++	hide(ui, dialog, ID_SAVE);
++	hide(ui, dialog, ID_LOAD);
++	hide(ui, dialog, 4); /* the original Help menu */
++	hide(ui, dialog, ID_RESUME);
++	if (restart >= 0) kp_ui_show_control(ui, restart);
++	if (title >= 0) pause_rect(&ui->controls[title], 40, 12, 184, 28);
++	for (int16_t k = 0; k < 4; k++)
++		pause_button(ui, dialog, actions[k].id, 20, (int16_t)(48 + k * 56), 224, 44, actions[k].text);
++	pause_button(ui, dialog, ID_CANCEL, 220, 5, 35, 38, "\x1bX");
++}
++
++static void phone_confirmation(KpUi *ui, int32_t dialog, const char *const lines[3], const char *button)
++{
++	int i = 0;
++	for (int32_t k = ui->controls[dialog].child; k >= 0 && i < 3; k = ui->controls[k].next) {
++		if (ui->controls[k].id != -1) continue;
++		pause_rect(&ui->controls[k], 12, (int16_t)(58 + i * 24), 240, 24);
++		kp_ui_set_control_text(ui, k, (const uint8_t *)lines[i++]);
++	}
++	pause_button(ui, dialog, ID_OK, 20, 153, 224, 47, button);
++	pause_button(ui, dialog, ID_CANCEL, 20, 214, 224, 47, "\x1b" "Cancel");
++}
++
+ static void init_menu(KpUi *ui, int32_t dialog)
+ {
+ 	/* InitMenuDialog 0x47b7f0 (single player: the abort menu keeps its buttons, the game menu its Save and Load) */
+@@ -188,22 +221,15 @@ static void init_menu(KpUi *ui, int32_t dialog)
+ 		quit_label(ui, dialog);
+ 	}
+ 	if ((ui->game->w->replay || ui->menus.multiplayer) && handler_of(ui) == game_menu_handler) network_game_menu(ui, dialog);
+-	if (ui->single_slot && handler_of(ui) == game_menu_handler) {
+-		int32_t save = kp_ui_find_control(ui, dialog, ID_SAVE);
+-		int32_t load = kp_ui_find_control(ui, dialog, ID_LOAD);
+-		if (save >= 0) kp_ui_set_enabled(ui, save, 0);
+-		if (load >= 0) kp_ui_set_enabled(ui, load, 0);
++	if (ui->single_slot && handler_of(ui) == game_menu_handler) phone_game_menu(ui, dialog);
++	if (ui->single_slot && handler_of(ui) == restart_handler) {
++		static const char *const saved[] = { "Restart this mission?", "Your save will", "be overwritten." };
++		static const char *const fresh[] = { "Restart this mission?", "", "" };
++		phone_confirmation(ui, dialog, ui->slot_available ? saved : fresh, "rRestart");
+ 	}
+-	if (ui->single_slot && ui->slot_available && handler_of(ui) == restart_handler) {
+-		static const uint8_t *const labels[] = {
+-			(const uint8_t *)"Restart this mission?",
+-			(const uint8_t *)"Your save will",
+-			(const uint8_t *)"be overwritten."
+-		};
+-		int n = 0;
+-		for (k = ui->controls[dialog].child; k >= 0 && n < 3; k = ui->controls[k].next) {
+-			if (ui->controls[k].id == -1) kp_ui_set_control_text(ui, k, labels[n++]);
+-		}
++	if (ui->single_slot && handler_of(ui) == quit_mission_handler) {
++		static const char *const labels[] = { "Return to the", "Main Menu?", "Progress is saved." };
++		phone_confirmation(ui, dialog, labels, "mMain Menu");
+ 	}
+ 	if (handler_of(ui) == quit_mission_handler) hide(ui, dialog, ID_OBSERVER);
+ 	if (handler_of(ui) == options_menu_handler) {
+@@ -255,6 +281,7 @@ static int objectives_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 		                    * conditions' network.tbl texts are the multiplayer's) */
+ 			menu_frame(ui, self);
+ 			tiled_child(ui, self, ID_CANCEL);
++			if (ui->single_slot) pause_button(ui, self, ID_CANCEL, 105, 210, 174, 42, "\x1b" "Back");
+ 			if ((t = kp_ui_find_control(ui, self, ID_OBJECTIVES_TEXT)) >= 0 && ui->game != NULL) {
+ 				ui->controls[t].text = (const uint8_t *)kp_map_string(ui->game,
+ 					(uint16_t)ui->game->trig.objectives[ui->game->local_player]);
+@@ -325,6 +352,13 @@ static void game_menu_handler(KpUi *ui, int32_t dialog)
+ {
+ 	/* GameMenuHandler 0x47b5d0 */
+ 	set_handler(ui, NULL);
++	if (ui->single_slot) {
++		switch (ui->result) {
++		case 3: kp_ui_options_dialog(ui, KP_UI_OPTIONS_PHONE_GAME); return;
++		case 6: open_quit_mission(ui); return;
++		case ID_PAUSE: open_menu(ui, "rez\\restart.bin", restart_handler); return;
++		}
++	}
+ 	switch (ui->result) {
+ 	case ID_CANCEL: /* Return to Game */
+ 		ui->menu_depth = 0;
+@@ -352,7 +386,7 @@ static void restart_handler(KpUi *ui, int32_t dialog)
+ 	static const uint8_t CMD[1] = { CMD_RESTART };
+ 	set_handler(ui, NULL);
+ 	if (ui->result == ID_CANCEL) {
+-		back_to(ui, dialog, open_abort_menu);
++		back_to(ui, dialog, ui->single_slot ? open_game_menu : open_abort_menu);
+ 		return;
+ 	}
+ 	kp_ui_queue_command(ui, CMD, sizeof CMD);
+@@ -389,7 +423,7 @@ static void quit_mission_handler(KpUi *ui, int32_t dialog)
+ 		end_dialog(ui, dialog);
+ 		ui->menu_depth = 0;
+ 	} else {
+-		back_to(ui, dialog, open_abort_menu);
++		back_to(ui, dialog, ui->single_slot ? open_game_menu : open_abort_menu);
+ 	}
+ }
+ 
+diff --git a/native/kp_core/src/ui/kp_ui_options.c b/native/kp_core/src/ui/kp_ui_options.c
+index 614068f..be46893 100644
+--- a/native/kp_core/src/ui/kp_ui_options.c
++++ b/native/kp_core/src/ui/kp_ui_options.c
+@@ -11,6 +11,7 @@
+ #include <string.h>
+ 
+ #include "kp_game.h"
++#include "kp_ui_pause_layout.h"
+ 
+ #define ID_OK (-2)
+ #define ID_CANCEL (-3)
+@@ -592,6 +593,7 @@ static int tips_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 			kp_ui_tile_frame(ui, self);
+ 			kp_ui_border_colour(ui, self);
+ 			kp_ui_bind_interacts(ui, self, CHILDREN, 3);
++			if (ui->single_slot && (t = kp_ui_find_control(ui, self, 2)) >= 0) kp_ui_hide_control(ui, t);
+ 			begin_options(ui);
+ 			show_tip(ui, self, step);
+ 			if ((t = kp_ui_find_control(ui, self, ID_TIP_TEXT)) >= 0) ui->controls[t].draw = draw_tip;
+@@ -618,12 +620,108 @@ static int tips_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 	return kp_ui_modeless_default(ui, d, e);
+ }
+ 
++/* The original slider, check box, radio and button controls combined in one game menu. */
++static const uint8_t PHONE_SPEED[] = { KP_UI_SPEED_MAX / 2, KP_UI_SPEED_MAX - 1, KP_UI_SPEED_MAX };
++#define ID_PHONE_SPEED_FIRST 4
++
++static void phone_settings_radio(KpUi *ui, int32_t dialog)
++{
++	static const char *const labels[] = { "lSlow", "mMedium", "fFast" };
++	uint32_t speed = ui->game != NULL ? (uint32_t)kp_scalar(ui->game, KP_SPEED) : PHONE_SPEED[0];
++	for (int16_t i = 0; i < 3; i++) {
++		int32_t index = kp_ui_find_control(ui, dialog, (int16_t)(ID_PHONE_SPEED_FIRST + i));
++		KpUiControl *c;
++		if (index < 0) continue;
++		c = &ui->controls[index];
++		c->type = 3;
++		c->draw = kp_ui_type_draw(3);
++		c->interact = kp_ui_type_interact(3);
++		c->text = (const uint8_t *)labels[i];
++		c->words36[0] = (uint16_t)(i == (speed <= PHONE_SPEED[0] + 1u ? 0 : speed < PHONE_SPEED[2] ? 1 : 2));
++		pause_rect(c, (int16_t)(15 + i * 81), 206, 76, 34);
++	}
++}
++
++static void phone_settings_layout(KpUi *ui, int32_t dialog)
++{
++	pause_place(ui, dialog, ID_MUSIC, 27, 63, 210, 27, NULL);
++	pause_place(ui, dialog, ID_EFFECTS, 27, 115, 210, 28, NULL);
++	pause_place(ui, dialog, 3, 20, 147, 224, 33, "tShow Tips at Startup");
++	pause_button(ui, dialog, ID_OK, 20, 242, 104, 40, NULL);
++	pause_button(ui, dialog, ID_CANCEL, 140, 242, 104, 40, NULL);
++	for (int32_t n = ui->controls[dialog].child; n >= 0; n = ui->controls[n].next) {
++		KpUiControl *c = &ui->controls[n];
++		if (c->id != -1) continue;
++		switch (c->top) {
++		case 8: c->text = (const uint8_t *)"Options"; break;
++		case 36: pause_rect(c, 20, 42, 225, 17); break;
++		case 90:
++			pause_rect(c, 20, 94, 225, 17);
++			c->text = (const uint8_t *)"Effects Volume";
++			break;
++		case 68:
++			if (c->type == 9) {
++				pause_rect(c, 20, 185, 225, 17);
++				c->text = (const uint8_t *)"Game Speed";
++				break;
++			}
++			/* fall through */
++		default: kp_ui_hide_control(ui, n); break;
++		}
++	}
++}
++
++static void phone_settings_speed(KpUi *ui, int32_t dialog)
++{
++	for (int16_t i = 0; i < 3; i++) {
++		int32_t index = kp_ui_find_control(ui, dialog, (int16_t)(ID_PHONE_SPEED_FIRST + i));
++		if (index >= 0 && ui->controls[index].words36[0]) {
++			uint8_t cmd[2] = { CMD_SPEED, PHONE_SPEED[i] };
++			kp_ui_queue_command(ui, cmd, sizeof cmd);
++			ui->speed_chosen = (uint32_t)cmd[1] + 1;
++			return;
++		}
++	}
++}
++
++static int phone_settings_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
++{
++	static const KpUiInteract children[] = { sound_slider, sound_slider, tip_startup };
++	int32_t self = (int32_t)(d - ui->controls);
++	if (e->type == KP_UI_IDLE && ui->options_preview != 0 && --ui->options_preview == 0) {
++		sound_volumes(ui, self);
++		kp_ui_apply_volumes(ui);
++	} else if (e->type == KP_UI_USER) {
++		switch (e->code) {
++		case KP_UI_POST_LOAD:
++			kp_ui_bind_interacts(ui, self, children, 3);
++			phone_settings_radio(ui, self);
++			break;
++		case KP_UI_CREATE:
++			init_sub_dialog(ui, self);
++			phone_settings_layout(ui, self);
++			break;
++		case KP_UI_DESTROY: return sub_dialog_destroyed(ui, d, e);
++		case KP_UI_CLOSE:
++			sound_volumes(ui, self);
++			if (ui->result == ID_OK) phone_settings_speed(ui, self);
++			apply_or_revert(ui, KP_UI_SECTION_SOUND | KP_UI_SECTION_SPEED | KP_UI_SECTION_TIPS);
++			ui->menu_depth = 0;
++			kp_ui_game_menu(ui, KP_UI_GAME_MENU);
++			return 1;
++		default: break;
++		}
++	}
++	return kp_ui_modeless_default(ui, d, e);
++}
++
+ /* --- the openers (0x49ed20, 0x49f060, 0x4be5c0, 0x4b4f50) --- */
+ 
+ void kp_ui_options_dialog(KpUi *ui, int which)
+ {
+ 	switch (which) {
+ 	case KP_UI_OPTIONS_SOUND: (void)kp_ui_open_modeless(ui, "rez\\snd_dlg.bin", sound_proc); break;
++	case KP_UI_OPTIONS_PHONE_GAME: (void)kp_ui_open_modeless(ui, "rez\\snd_dlg.bin", phone_settings_proc); break;
+ 	case KP_UI_OPTIONS_SPEED:
+ 		(void)kp_ui_open_modeless(ui, "rez\\spd_dlg.bin", speed_proc);
+ 		break;
+diff --git a/native/kp_core/src/ui/kp_ui_pause_layout.h b/native/kp_core/src/ui/kp_ui_pause_layout.h
+new file mode 100644
+index 0000000..6aeaeed
+--- /dev/null
++++ b/native/kp_core/src/ui/kp_ui_pause_layout.h
+@@ -0,0 +1,38 @@
++/* Size the native modeless controls while keeping their original skins and interactions. */
++static inline void pause_rect(KpUiControl *c, int16_t x, int16_t y, int16_t w, int16_t h)
++{
++	c->left = x;
++	c->top = y;
++	c->right = (int16_t)(x + w - 1);
++	c->bottom = (int16_t)(y + h - 1);
++}
++
++static inline void pause_place(KpUi *ui, int32_t dialog, int16_t id, int16_t x, int16_t y, int16_t w, int16_t h,
++	const char *text)
++{
++	int32_t index = kp_ui_find_control(ui, dialog, id);
++	if (index < 0) return;
++	pause_rect(&ui->controls[index], x, y, w, h);
++	if (text != NULL) kp_ui_set_control_text(ui, index, (const uint8_t *)text);
++}
++
++/* The button tile has its own height. Centre it in the larger tap target. */
++static inline void pause_draw_button(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const int16_t clip[4])
++{
++	int16_t top = c->top, bottom = c->bottom;
++	c->top += (int16_t)((bottom - top + 1 - 28) / 2);
++	c->bottom = (int16_t)(c->top + 27);
++	kp_ui_type_draw(c->type)(ui, c, x, y, clip);
++	c->top = top;
++	c->bottom = bottom;
++}
++
++static inline void pause_button(KpUi *ui, int32_t dialog, int16_t id, int16_t x, int16_t y, int16_t w, int16_t h,
++	const char *text)
++{
++	int32_t index = kp_ui_find_control(ui, dialog, id);
++	if (index < 0) return;
++	pause_rect(&ui->controls[index], x, y, w, h);
++	ui->controls[index].draw = pause_draw_button;
++	if (text != NULL) kp_ui_set_control_text(ui, index, (const uint8_t *)text);
++}
+diff --git a/native/kp_present/kp_canvas.c b/native/kp_present/kp_canvas.c
+index 9d21401..4d549ad 100644
+--- a/native/kp_present/kp_canvas.c
++++ b/native/kp_present/kp_canvas.c
+@@ -252,6 +252,29 @@ static void compose_fluff(KpCanvas *c, KpUi *ui, const KpArrangement *a, int ori
+ 	}
+ }
+ 
++static void place_phone_pause(KpCanvas *c, const KpUi *ui, int32_t l, int32_t t, int32_t w, int32_t h)
++{
++	const KpUiSurface *s;
++	int32_t dialog = ui->modeless, pw, ph;
++	c->pause.dialog = -1;
++	if (!ui->single_slot || !ui->launcher_touch || ui->menu_depth == 0 || dialog < 0 ||
++		c->canvas.text || c->canvas.ids_next || w <= 48 || h <= 48) return;
++	s = &ui->controls[dialog].bitmap;
++	if (!(ui->controls[dialog].flags & FLAG_BACKDROP) || !s->pixels || s->w <= 0 || s->h <= 0) return;
++	pw = w - 36;
++	if (pw > 560) pw = 560;
++	ph = pw * s->h / s->w;
++	if (ph > h - 36) {
++		ph = h - 36;
++		pw = ph * s->w / s->h;
++	}
++	if (pw <= 0 || ph <= 0) return;
++	c->pause.dialog = dialog;
++	c->pause.w = pw;
++	c->pause.h = ph;
++	add_place(c, dialog, l + (w - pw) / 2, t + (h - ph) / 2);
++}
++
+ int kp_canvas_compose(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, const KpPanel *panels, int count, int layout)
+ {
+ 	KpArrangement *a = &c->arrangement, safe;
+@@ -281,6 +304,7 @@ int kp_canvas_compose(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, const KpPanel
+ 		group->y += t;
+ 	}
+ 	c->place_count = 0;
++	place_phone_pause(c, ui, l, t, safe.w, safe.h);
+ 	kp_ui_canvas_begin(ui, &c->canvas);
+ 	/* the game screen's own drawing after the sprites and the fog (its layer's callback 0x445ea0: the text lines, the
+ 	 * drag box, the command marker) lies under everything else; the view's top-left is the logical screen's */
+@@ -295,6 +319,7 @@ int kp_canvas_compose(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, const KpPanel
+ 	kp_ui_canvas_game_view(ui, &c->canvas, 0, 0);
+ 	/* a dialog composited onto the backdrop (BlitDialogToScreen 0x4c5630: the in-game menus) lies under the console */
+ 	for (k = 0; k < count; k++) {
++		if (panels[k].dialog == c->pause.dialog) continue;
+ 		if (panels[k].backdrop && kp_layout_place(&safe, panels[k].bin, panels[k].rect, &x, &y)) {
+ 			x += l;
+ 			y += t;
+@@ -322,6 +347,8 @@ int kp_canvas_compose(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, const KpPanel
+ 		}
+ 	}
+ 	compose_fluff(c, ui, a, original, hd);
++	if (c->pause.dialog >= 0 && kp_canvas_place(c, c->pause.dialog, &x, &y))
++		kp_ui_canvas_scaled_dialog(ui, &c->canvas, c->pause.dialog, x, y, c->pause.w, c->pause.h);
+ 	if (c->overlay != NULL) kp_ui_canvas_translucent(ui, &c->canvas, c->overlay, c->overlay_x, c->overlay_y);
+ 	/* the tooltip over the panels: moved with the open dialog its anchor (the box's bottom left) lies on */
+ 	{
+diff --git a/native/kp_present/kp_present.h b/native/kp_present/kp_present.h
+index 75dc1a2..1079a62 100644
+--- a/native/kp_present/kp_present.h
++++ b/native/kp_present/kp_present.h
+@@ -1053,6 +1053,7 @@ typedef struct {
+ 	/* The HUD's safe margins as fractions of the full canvas. The world keeps the full viewport. */
+ 	double hud_insets[5]; /* L/T/R/B and extra clearance for the two top data panels */
+ 	KpPlace places[KP_CANVAS_PANELS];
++	struct { int32_t dialog, w, h; } pause; /* scaled modeless panel in the game canvas */
+ 	int place_count;
+ 	int32_t dirty[4]; /* the last compose's changed rectangle, x1 == 0 none */
+ 	uint8_t blend_row[256];

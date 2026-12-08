@@ -1,0 +1,61 @@
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -426,6 +426,44 @@
+ 	}
+ }
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++
++EM_JS(int, phone_web_file_controls, (int w, int h, const int *boxes), {
++	const handler = Module.kpLauncher && Module.kpLauncher.onFileControls;
++	return handler ? handler(w, h, boxes ? HEAP32.subarray(boxes >> 2, (boxes >> 2) + 12) : null) : 0;
++})
++
++/* Mobile Safari needs a real document control under the tap for system
++ * file, share and navigation actions. Keep its hit boxes tied to the
++ * live native layout; the artwork and every other action stay here. */
++static void phone_file_controls(const KpCanvas *c, KpUi *ui, const PhoneLayout *p)
++{
++	int boxes[12] = {0};
++	int k;
++	if (!p || !p->home || ui->launcher_panel != KP_UI_LAUNCHER_FILES) {
++		(void)phone_web_file_controls(0, 0, NULL);
++		return;
++	}
++	if (p->popup < 0) {
++		for (k = 0; k < p->count; k++) {
++			const KpUiControl *control = &ui->controls[p->rows[k].control];
++			const PhoneBox *box = &p->rows[k].hit;
++			int index = control->id == 2 ? 0 : control->id == 3 ? 4 : control->id == 8 ? 8 : -1;
++			if (index < 0 || (control->flags & KP_UI_DISABLED)) continue;
++			boxes[index] = box->x;
++			boxes[index + 1] = box->y;
++			boxes[index + 2] = box->w;
++			boxes[index + 3] = box->h;
++		}
++	}
++	if (phone_web_file_controls(p->popup < 0 ? c->w : 0, p->popup < 0 ? c->h : 0, boxes))
++		kp_ui_ui_sound(ui, 1); /* the glue button's existing click */
++}
++#else
++#define phone_file_controls(c, ui, p) ((void)0)
++#endif
++
+ static int phone_draw(KpCanvas *c, KpUi *ui)
+ {
+ 	KpUiCanvas *out = &c->canvas;
+@@ -438,7 +476,11 @@
+ #ifdef KP_PHONE_BRIEFING
+ 	if (kp_phone_briefing_draw(c, ui)) return 1;
+ #endif
+-	if (!phone_layout(c, ui, &p)) return 0;
++	if (!phone_layout(c, ui, &p)) {
++		phone_file_controls(c, ui, NULL);
++		return 0;
++	}
++	phone_file_controls(c, ui, &p);
+ 	if (out->scratch_size < 640 * 480) {
+ 		uint8_t *more = (uint8_t *)realloc(out->scratch, 640 * 480);
+ 		if (!more) return 0;

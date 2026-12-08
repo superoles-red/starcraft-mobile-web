@@ -1,0 +1,189 @@
+diff --git a/native/kp_app/kp_hud.c b/native/kp_app/kp_hud.c
+--- a/native/kp_app/kp_hud.c
++++ b/native/kp_app/kp_hud.c
+@@ -1036,6 +1036,7 @@
+ 	kp_ui_set_keys(ui, ui->input.keys[0], ui->input.keys[1], ui->input.keys[2], g->buttons);
+ 	memset(&e, 0, sizeof e);
+ 	e.type = (uint16_t)event;
++	if (!sleeping(g) && kp_phone_credits_input(&g->canvas, ui, event, lx, ly)) return;
+ 	(void)glue_point(g, &lx, &ly);
+ 	e.x = (int16_t)lx;
+ 	e.y = (int16_t)ly;
+@@ -1084,5 +1085,9 @@
+ void kp_glue_capture_lost(KpGlue *g)
+ {
+ 	g->buttons = 0;
++	if (g->ui->credits.back_pressed) {
++		g->ui->credits.back_pressed = 0;
++		if (g->ui->credits.dialog >= 0) kp_ui_mark_dirty(g->ui, g->ui->credits.dialog);
++	}
+ 	kp_ui_capture_changed(g->ui);
+ }
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -1461,6 +1461,7 @@
+ 	uint32_t deadline;            /* 0x5aef1c */
+ 	int pending;                  /* 0x5aef24: a background waits for the next page */
+ 	int aborted, done;            /* 0x5aef2c; the dialog closed */
++	uint8_t show_back, back_pressed; /* the manual Home Screen credits viewer */
+ 	KpUiSurface background;
+ 	uint8_t palette[1024];
+ } KpUiCredits;
+@@ -2505,6 +2506,7 @@
+ int32_t kp_ui_credits_game_open(KpUi *ui);
+ /* The end of Show Credits once ui->credits.done: the dialog destroyed, the music stopped, 1; 0 while it runs. */
+ int kp_ui_credits_game_close(KpUi *ui);
++void kp_ui_credits_abort(KpUi *ui);
+ /* The campaign's epilog (RunCampaignEpilog 0x414ef0): its music (track 9) and the expansion's text (epilogX) or the
+  * original's (epilog), then in a screen of their own its credits: the remake's pages, then the expansion's crdt_exp or
+  * the original's crdt_lst. An Escape in the text goes on to the credits (the original does not ask the aborted flag),
+diff --git a/native/kp_core/src/ui/kp_ui_credits.c b/native/kp_core/src/ui/kp_ui_credits.c
+--- a/native/kp_core/src/ui/kp_ui_credits.c
++++ b/native/kp_core/src/ui/kp_ui_credits.c
+@@ -241,6 +241,15 @@
+ 	kp_ui_draw_control_text(ui, k, 0, 0, NULL, k->id >= 0 && k->id <= POSITIONS ? FORMATS[k->id] : 0x11);
+ }
+ 
++void kp_ui_credits_abort(KpUi *ui)
++{
++	KpUiCredits *c = cr(ui);
++	if (c->dialog < 0 || c->done) return;
++	c->aborted = 1;
++	kp_ui_close_dialog(ui, c->dialog);
++	c->done = 1;
++}
++
+ static int credits_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ {
+ 	/* the credits dialog's handler 0x4149f0 */
+@@ -251,9 +260,7 @@
+ 		if ((e->key & 0xff) == KEY_SPACE || (e->key & 0xff) == KEY_ENTER) {
+ 			if (!next_page(ui)) return 0;
+ 		} else if ((e->key & 0xff) == KEY_ESCAPE) {
+-			c->aborted = 1;
+-			kp_ui_close_dialog(ui, c->dialog);
+-			c->done = 1;
++			kp_ui_credits_abort(ui);
+ 			return 0;
+ 		}
+ 		break;
+@@ -293,6 +300,7 @@
+ 	c->size = size;
+ 	c->at = 0;
+ 	c->aborted = c->done = c->pending = 0;
++	c->show_back = c->back_pressed = 0;
+ 	c->current = -1;
+ 	d = kp_ui_load_dialog(ui, "rez\\credits.bin");
+ 	if (d < 0) return -1;
+@@ -368,6 +376,7 @@
+ 	 * original's aborted flag does) */
+ 	int32_t d = open_with_remake(ui, GAME_SCRIPTS, GAME_SCRIPT_COUNT);
+ 	if (d < 0) return -1; /* the menu's music goes on */
++	cr(ui)->show_back = ui->single_slot;
+ 	kp_ui_music_stop(ui);
+ 	kp_ui_music_play(ui, CREDITS_MUSIC);
+ 	return d;
+diff --git a/native/kp_present/kp_canvas.c b/native/kp_present/kp_canvas.c
+--- a/native/kp_present/kp_canvas.c
++++ b/native/kp_present/kp_canvas.c
+@@ -366,6 +366,7 @@
+ 		}
+ 		add_place(c, k, dx, dy);
+ 	}
++	phone_credits_back(c, ui);
+ 	return finish(c, ui);
+ }
+ 
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -6,6 +6,7 @@
+ #include "kp_present.h"
+ 
+ int kp_phone_point(const KpCanvas *canvas, KpUi *ui, int32_t *x, int32_t *y, int32_t *row_height);
++int kp_phone_credits_input(const KpCanvas *canvas, KpUi *ui, int event, int32_t x, int32_t y);
+ 
+ #ifdef KP_PHONE_IMPLEMENTATION
+ #ifdef KP_PHONE_BRIEFING
+@@ -533,6 +534,7 @@
+ 	ui->text = saved;
+ 	return 1;
+ }
++#include "kp_phone_credits.h"
+ #ifdef KP_PHONE_BRIEFING
+ #include "kp_phone_briefing.h"
+ #endif
+diff --git a/native/kp_present/kp_phone_credits.h b/native/kp_present/kp_phone_credits.h
+new file mode 100644
+--- /dev/null
++++ b/native/kp_present/kp_phone_credits.h
+@@ -0,0 +1,68 @@
++/* Position the manual credits' Back action inside the current safe area.
++ * The native page script and its mouse, key and timer behavior stay active. */
++static PhoneBox phone_credits_box(const KpCanvas *canvas, const KpUi *ui)
++{
++	const int margin = 14;
++	int w = canvas->w, h = canvas->h;
++	int right = w - (int)ceil(w * canvas->hud_insets[2]) - margin;
++	int bottom = h - (int)ceil(h * canvas->hud_insets[3]) - margin;
++	int width = phone_min(240, w / 3), height = phone_min(80, h / 5);
++	if (!ui->credits.show_back || ui->credits.done || ui->credits.dialog < 0 ||
++		ui->credits.dialog != kp_ui_glue_screen(ui) || width < 100 || height < 32)
++		return phone_box(0, 0, 0, 0);
++	return phone_box(right - width, bottom - height, width, height);
++}
++
++int kp_phone_credits_input(const KpCanvas *canvas, KpUi *ui, int event, int32_t x, int32_t y)
++{
++	KpUiCredits *credits = &ui->credits;
++	PhoneBox button = phone_credits_box(canvas, ui);
++	if ((event == KP_UI_LEFT_DOWN || event == KP_UI_LEFT_DOUBLE) && phone_inside(button, x, y)) {
++		credits->back_pressed = 1;
++		kp_ui_mark_dirty(ui, credits->dialog);
++		return 1;
++	}
++	if (event != KP_UI_LEFT_UP || !credits->back_pressed) return 0;
++	credits->back_pressed = 0;
++	if (credits->dialog >= 0) kp_ui_mark_dirty(ui, credits->dialog);
++	if (phone_inside(button, x, y)) {
++		kp_ui_play_click(ui);
++		kp_ui_credits_abort(ui);
++	}
++	return 1;
++}
++
++static void phone_credits_back(KpCanvas *canvas, KpUi *ui)
++{
++	KpUiCanvas *out = &canvas->canvas;
++	const PhoneBox button = phone_credits_box(canvas, ui);
++	KpUiSurface surface;
++	KpUiControl label = {0};
++	KpUiText saved;
++	uint8_t palette[768];
++	uint8_t rim, edge, fill;
++	if (!button.w || out->ids_next || out->text) return;
++	if (out->scratch_size < 640 * 96) {
++		uint8_t *pixels = (uint8_t *)realloc(out->scratch, 640 * 96);
++		if (!pixels) return;
++		out->scratch = pixels;
++		out->scratch_size = 640 * 96;
++	}
++	surface = (KpUiSurface){640, 96, out->scratch};
++	for (int i = 0; i < 256; i++) memcpy(palette + 3 * i, ui->glue.palette + 4 * i, 3);
++	rim = kp_ui_nearest_colour(palette, NULL, 80, 87, 94);
++	edge = kp_ui_nearest_colour(palette, NULL, 183, 191, 181);
++	fill = kp_ui_nearest_colour(palette, NULL, 8, 12, 17);
++	phone_panel(out, button, ui->credits.back_pressed, rim, edge, fill);
++	saved = ui->text;
++	ui->text.target = &surface;
++	ui->text.log = NULL;
++	ui->text.plotted = NULL;
++	label.id = -1;
++	label.parent = ui->credits.dialog;
++	label.type = 14;
++	label.flags = 0x800u | (ui->credits.back_pressed ? KP_UI_PRESSED : 0);
++	label.text = (const uint8_t *)"Back";
++	phone_label(ui, out, &label, button, 0, canvas->h > canvas->w);
++	ui->text = saved;
++}

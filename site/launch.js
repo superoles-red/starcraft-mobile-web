@@ -133,19 +133,44 @@ function readSafeArea() {
 const standaloneMode = matchMedia('(display-mode: standalone)');
 let viewportFrame = 0;
 
+function installedPhoneHeight() {
+  if (navigator.standalone !== true || !/iPhone/.test(navigator.platform) || innerHeight <= innerWidth) return 0;
+  const width = Math.min(screen.width, screen.height);
+  const height = Math.max(screen.width, screen.height);
+  // Match the full-width, home-indicator iPhones. Older Home-button
+  // models, Safari tabs and a reduced-width viewport use the real insets.
+  return Math.abs(innerWidth - width) <= 1 && height / width > 2.05 ? height : 0;
+}
+
 function refreshViewport() {
   const installed = navigator.standalone === true || standaloneMode.matches;
   document.documentElement.classList.toggle('installed-game', installed);
   const view = window.visualViewport;
   const currentSize = view?.scale === 1 && Math.abs(view.width - innerWidth) <= 1;
-  const visibleBottom = installed && currentSize ? Math.ceil(view.height + view.offsetTop) : 0;
-  const height = visibleBottom > 0 ? visibleBottom + 'px' : '';
+  const visibleBottom = currentSize ? view.height + view.offsetTop : 0;
+  const phoneHeight = installedPhoneHeight();
+  // At launch WebKit can report a shorter viewport and zero safe areas
+  // until the native view is ready. Extend the picture, keeping its
+  // controls within the portion WebKit actually shows.
+  const startupHeight = visibleBottom > 0 && phoneHeight - visibleBottom <= 100 ? phoneHeight : 0;
+  const height = installed && visibleBottom > 0 ? Math.ceil(Math.max(visibleBottom, startupHeight)) + 'px' : '';
   if (canvas.style.getPropertyValue('--game-visible-bottom') !== height) {
     canvas.style.setProperty('--game-visible-bottom', height);
   }
 
+  const insets = readSafeArea();
+  if (phoneHeight) {
+    insets.top ||= 59;
+    insets.bottom ||= 34;
+    if (currentSize && !canvas.hidden) {
+      const box = canvas.getBoundingClientRect();
+      insets.top += Math.max(0, view.offsetTop - box.top);
+      insets.bottom += Math.max(0, box.bottom - visibleBottom);
+    }
+  }
   const config = window.Module?.kpLauncher;
-  if (config) config.safeArea = readSafeArea();
+  if (config) config.safeArea = insets;
+  return insets;
 }
 
 function queueViewportRefresh() {
@@ -156,13 +181,16 @@ function queueViewportRefresh() {
   });
 }
 
-for (const type of ['resize', 'orientationchange', 'pageshow']) {
+for (const type of ['resize', 'orientationchange', 'pageshow', 'focus']) {
   window.addEventListener(type, queueViewportRefresh);
 }
 for (const type of ['resize', 'scroll']) {
   window.visualViewport?.addEventListener(type, queueViewportRefresh);
 }
 standaloneMode.addEventListener('change', queueViewportRefresh);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) queueViewportRefresh();
+});
 refreshViewport();
 
 const viewportObserver = new ResizeObserver(([entry]) => {
@@ -244,7 +272,7 @@ async function launch(mission = '') {
     unlocked: progress.unlocked,
     completed: progress.completed,
     briefing: true,
-    safeArea: readSafeArea(),
+    safeArea: refreshViewport(),
     onPrefsReady(fs) {
       try {
         const next = recoverImportedProgress(fs, progress);
@@ -269,6 +297,7 @@ async function launch(mission = '') {
       config.saveIdentity = saveIdentity(profileId, sourceHash);
     },
     onEvent(type, name, value, extra) {
+      if (type === 'menu' || type === 'briefing' || type === 'playing' || type === 'loaded') refreshViewport();
       if (type === 'menu') atMenu = true;
       if (type === 'briefing' || type === 'playing' || type === 'loaded') atMenu = false;
       if (type === 'playing' || type === 'loaded') activeGame = currentChoice(name, maps);
@@ -320,6 +349,7 @@ async function launch(mission = '') {
       canvas.hidden = false;
       canvas.focus({ preventScroll: true });
       refreshViewport();
+      queueViewportRefresh();
     },
     onAbort: reason => reload({ openFiles: true, message: 'Движок остановился: ' + reason }),
     print: console.log,

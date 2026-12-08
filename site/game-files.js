@@ -4,6 +4,10 @@ const profilePath = prefs + '/profile.kpprof';
 const importPath = prefs + '/launcher-import.json';
 const signature = 'SCSAVE01';
 const backupLimit = 72 * 1024 * 1024;
+const shareBackupLimit = Math.ceil(backupLimit / 3) * 4;
+const shareBackupKind = 'starcraft-mobile-save';
+const binaryFilename = 'StarCraft Save.scsave';
+const shareFilename = 'StarCraft Save.json';
 const metadataLimit = 64 * 1024;
 const sourceUrl = 'https://github.com/superoles-red/starcraft-mobile-web';
 const encode = new TextEncoder();
@@ -111,9 +115,39 @@ async function createBackup(fs, current) {
   return new Blob([payload, digest], {type: 'application/octet-stream'});
 }
 
+async function readBackup(file) {
+  requireValid(file.size >= 46 && file.size <= shareBackupLimit + 100);
+  const header = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  if (ascii.decode(header) === signature) {
+    requireValid(file.size <= backupLimit);
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  // iOS can share a standard JSON document to Files. The inner save stays byte-for-byte identical.
+  try {
+    const envelope = JSON.parse(await file.text());
+    requireValid(envelope.format === shareBackupKind && typeof envelope.data === 'string' &&
+      envelope.data.length <= shareBackupLimit);
+    const binary = atob(envelope.data);
+    requireValid(binary.length >= 46 && binary.length <= backupLimit);
+    return Uint8Array.from(binary, char => char.charCodeAt(0));
+  } catch {
+    throw new Error('Save file is invalid.');
+  }
+}
+
+async function shareableBackup(blob) {
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  const data = dataUrl.slice(dataUrl.indexOf(',') + 1);
+  return new File([JSON.stringify({format: shareBackupKind, data})], shareFilename, {type: 'application/json'});
+}
+
 async function reviewBackup(file, expected) {
-  requireValid(file.size >= 46 && file.size <= backupLimit);
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const bytes = await readBackup(file);
   requireValid(ascii.decode(bytes.subarray(0, 8)) === signature);
   const length = u32(new DataView(bytes.buffer), 8);
   const end = bytes.length - 32;
@@ -168,7 +202,7 @@ function saveFile(blob) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'StarCraft Save.scsave';
+  link.download = binaryFilename;
   document.body.append(link);
   link.click();
   link.remove();
@@ -178,7 +212,7 @@ function saveFile(blob) {
 function pickBackup(onFile) {
   const input = document.createElement('input');
   input.type = 'file';
-  input.accept = '.scsave,application/octet-stream';
+  input.accept = '.scsave,.json,application/json,application/octet-stream';
   input.hidden = true;
   input.addEventListener('change', () => {
     input.remove();
@@ -187,6 +221,124 @@ function pickBackup(onFile) {
   input.addEventListener('cancel', () => input.remove(), {once: true});
   document.body.append(input);
   input.click();
+}
+
+function onAppleMobile() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function appleFileControls(canvas, {backup, importFile, notice, run, isBusy}) {
+  const layer = document.createElement('div');
+  layer.id = 'game-file-controls';
+  layer.hidden = true;
+  const download = document.createElement('a');
+  download.download = shareFilename;
+  download.tabIndex = 0;
+  download.setAttribute('aria-label', 'Export Save');
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.setAttribute('aria-label', 'Import Save');
+  // Without a type filter Files can return legacy .scsave files even when iOS does not recognize their extension.
+  const source = document.createElement('a');
+  source.href = sourceUrl;
+  source.target = '_blank';
+  source.rel = 'noopener noreferrer';
+  source.setAttribute('aria-label', 'Source Code');
+  const controls = [download, input, source];
+  layer.append(...controls);
+  canvas.after(layer);
+
+  let viewKey = [], generation = 0;
+  let entered = false, file, fileUrl, error, tapped = false, shareFailed = false;
+  function clearBackup() {
+    if (fileUrl) URL.revokeObjectURL(fileUrl);
+    download.removeAttribute('href');
+    file = fileUrl = error = undefined;
+    shareFailed = false;
+  }
+  async function prepareBackup(token) {
+    try {
+      const record = await shareableBackup(await backup());
+      if (token !== generation) return;
+      file = record;
+      fileUrl = URL.createObjectURL(record);
+      download.href = fileUrl;
+    } catch (failure) {
+      if (token === generation) error = failure.message;
+    }
+  }
+  function alignLayer() {
+    if (layer.hidden) return;
+    const rect = canvas.getBoundingClientRect();
+    Object.assign(layer.style, {
+      left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px',
+    });
+  }
+  new ResizeObserver(alignLayer).observe(canvas);
+
+  download.addEventListener('click', event => {
+    tapped = true;
+    if (isBusy() || !file) {
+      event.preventDefault();
+      if (!isBusy()) notice(error || 'Preparing the save. Tap Export Save again.');
+      return;
+    }
+    const data = {files: [file], title: 'StarCraft Save'};
+    if (shareFailed || !navigator.share || !navigator.canShare?.(data)) return;
+    event.preventDefault();
+    run(async () => {
+      try {
+        const sharing = navigator.share(data);
+        if (!sharing) throw new Error('Share unavailable.');
+        await sharing;
+      } catch (failure) {
+        if (failure.name === 'AbortError') return;
+        shareFailed = true;
+        notice('Tap Export Save again to download to Files.');
+      }
+    });
+  });
+  input.addEventListener('click', event => {
+    if (isBusy()) event.preventDefault();
+    else tapped = true;
+  });
+  input.addEventListener('change', () => {
+    const selected = input.files[0];
+    input.value = '';
+    if (selected) importFile(selected);
+  });
+  source.addEventListener('click', () => { tapped = true; });
+
+  return (width, height, boxes) => {
+    const clicked = tapped;
+    tapped = false;
+    if (entered !== Boolean(boxes)) {
+      entered = Boolean(boxes);
+      generation++;
+      if (entered) prepareBackup(generation);
+      else clearBackup();
+    }
+    const visible = width > 0 && height > 0;
+    if (layer.hidden === visible) {
+      layer.hidden = !visible;
+      alignLayer();
+    }
+    if (!visible) return clicked;
+    if (width === viewKey[0] && height === viewKey[1] && !boxes.some((part, k) => part !== viewKey[k + 2])) {
+      return clicked;
+    }
+    viewKey = [width, height, ...boxes];
+    controls.forEach((control, i) => {
+      const k = i * 4;
+      control.hidden = boxes[k + 2] <= 0 || boxes[k + 3] <= 0;
+      Object.assign(control.style, {
+        left: boxes[k] / width * 100 + '%', top: boxes[k + 1] / height * 100 + '%',
+        width: boxes[k + 2] / width * 100 + '%', height: boxes[k + 3] / height * 100 + '%',
+      });
+    });
+    return clicked;
+  };
 }
 
 export function createGameFiles({module, getProgress, update, replaceZip, reload, ready}) {
@@ -201,20 +353,28 @@ export function createGameFiles({module, getProgress, update, replaceZip, reload
     catch (error) { notice(error.message); }
     finally { busy = false; }
   }
+  async function backup() {
+    await config._commit;
+    return createBackup(module.FS, getProgress());
+  }
+  const importFile = file => run(async () => {
+    try { pending = await reviewBackup(file, config.saveIdentity); }
+    catch (error) {
+      if (error instanceof SyntaxError || error instanceof TypeError) throw new Error('Save file is invalid.');
+      throw error;
+    }
+    notice('Import this save? It will replace the current save and campaign progress.', true);
+  });
+  if (onAppleMobile()) {
+    config.onFileControls = appleFileControls(module.canvas, {backup, importFile, notice, run, isBusy: () => busy});
+  }
 
   return {
     canUpdate: () => !busy && !pending && ready(),
     action(name) {
       if (busy) return;
       if (name === 'import-save') {
-        pickBackup(file => run(async () => {
-          try { pending = await reviewBackup(file, config.saveIdentity); }
-          catch (error) {
-            if (error instanceof SyntaxError || error instanceof TypeError) throw new Error('Save file is invalid.');
-            throw error;
-          }
-          notice('Import this save? It will replace the current save and campaign progress.', true);
-        }));
+        pickBackup(importFile);
       } else if (name === 'confirm-import' && pending) {
         const record = pending;
         pending = null;
@@ -228,11 +388,7 @@ export function createGameFiles({module, getProgress, update, replaceZip, reload
       } else if (name === 'cancel-import') {
         pending = null;
       } else if (name === 'export-save') {
-        run(async () => {
-          await config._commit;
-          const file = await createBackup(module.FS, getProgress());
-          saveFile(file);
-        });
+        run(async () => saveFile(await backup()));
       } else if (name === 'force-update') {
         run(async () => {
           const status = await update();
@@ -241,7 +397,7 @@ export function createGameFiles({module, getProgress, update, replaceZip, reload
       } else if (name === 'replace-zip') {
         replaceZip();
       } else if (name === 'source-code') {
-        if (navigator.userActivation?.isActive === false) location.assign(sourceUrl);
+        if (onAppleMobile() || navigator.userActivation?.isActive === false) location.assign(sourceUrl);
         else window.open(sourceUrl, '_blank', 'noopener,noreferrer');
       }
     },
