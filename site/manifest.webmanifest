@@ -9,13 +9,13 @@
   "theme_color": "#0c1118",
   "icons": [
     {
-      "src": "./ui/app-192.png",
+      "src": "./ui/starcraft-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./ui/app-512.png",
+      "src": "./ui/starcraft-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
