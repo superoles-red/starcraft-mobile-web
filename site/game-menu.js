@@ -28,10 +28,16 @@ export function createGameMenu(canvas) {
   back.type = 'button';
   panel.hidden = back.hidden = true;
   panel.append(heading, list);
-  layer.append(labels, panel, back);
+  const buildActions = element('div', 'game-build-actions');
+  const placeBuilding = element('button', 'game-menu-button game-positive', 'Place');
+  const cancelBuilding = element('button', 'game-menu-button', 'Cancel');
+  placeBuilding.type = cancelBuilding.type = 'button';
+  buildActions.hidden = true;
+  buildActions.append(placeBuilding, cancelBuilding);
+  layer.append(labels, panel, back, buildActions);
   canvas.after(layer);
 
-  let width, height, viewWidth, viewHeight, count, active, campaign, action = 0;
+  let width, height, viewWidth, viewHeight, count, active, campaign, action = 0, buildAction = 0;
   const scrollPositions = new Map();
 
   function place(node, x, y, w, h) {
@@ -46,6 +52,8 @@ export function createGameMenu(canvas) {
   }
 
   back.onclick = () => choose(-1);
+  placeBuilding.onclick = () => { buildAction = 1; };
+  cancelBuilding.onclick = () => { buildAction = -1; };
   panel.onkeydown = event => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -66,6 +74,16 @@ export function createGameMenu(canvas) {
 
   return {
     randomMap,
+    placement(active, valid, bottom) {
+      buildActions.hidden = !active;
+      if (active) {
+        placeBuilding.disabled = !valid;
+        buildActions.style.bottom = `${bottom * 100}%`;
+      }
+      const next = active ? buildAction : 0;
+      buildAction = 0;
+      return next;
+    },
     begin(w, h) {
       if (layer.hidden) layer.hidden = false;
       width = w;

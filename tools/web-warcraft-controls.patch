@@ -1,0 +1,1349 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index 89749ab..3fcdd9e 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -321,6 +321,24 @@ static void console_art(KpFlow *f, KpUi *ui)
+ 	}
+ }
+
++double kp_flow_map_scale(const KpFlow *f) { return f->map_zoom > 0 ? f->map_zoom : 1; }
++
++int32_t kp_flow_map_span(const KpFlow *f, int32_t span) { return (int32_t)ceil(span / kp_flow_map_scale(f)); }
++
++static double map_edge_room(double span)
++{
++	return fmax(0, fmin(10 * KP_WORLD_TILE, span - 2 * KP_WORLD_TILE));
++}
++
++double kp_flow_min_map_scale(const KpFlow *f)
++{
++	const KpMission *m = kp_session_mission(f->session);
++	double mw = (double)m->width * KP_WORLD_TILE, mh = (double)m->height * KP_WORLD_TILE;
++	int32_t vw, vh;
++	kp_hud_view_size(f->world_w, f->world_h, &vw, &vh);
++	return fmin(1, fmax(.5, fmax(vw / (mw + 2 * map_edge_room(mw)), vh / (mh + 2 * map_edge_room(mh)))));
++}
++
+ static void layout(KpFlow *f)
+ {
+ 	int32_t min_w, min_h;
+@@ -342,7 +360,15 @@ static void layout(KpFlow *f)
+ 		f->game_w = f->game_h = 0;
+ 	} else {
+ 		if (f->game_w > 0 && (f->game_w != f->world_w || f->game_h != f->world_h)) {
+-			kp_hud_keep_focus(f->game_w, f->game_h, f->world_w, f->world_h, &f->cam_x, &f->cam_y);
++			if (f->map_zoom > 0) {
++				double previous_zoom = f->map_zoom;
++				f->map_zoom = fmax(f->map_zoom, kp_flow_min_map_scale(f));
++				f->cam_x += (int64_t)llround((f->game_w / previous_zoom - f->world_w / f->map_zoom) / 2);
++				f->cam_y += (int64_t)llround(((f->game_h - KP_HUD_CONSOLE_ROWS) / previous_zoom
++					- (f->world_h - KP_HUD_CONSOLE_ROWS) / f->map_zoom) / 2);
++			} else {
++				kp_hud_keep_focus(f->game_w, f->game_h, f->world_w, f->world_h, &f->cam_x, &f->cam_y);
++			}
+ 		}
+ 		f->game_w = f->world_w;
+ 		f->game_h = f->world_h;
+@@ -353,6 +379,23 @@ static void layout(KpFlow *f)
+ static void clamp_view(const KpFlow *f, const KpMission *m, int console, int64_t *x, int64_t *y)
+ {
+ 	int64_t max_x, max_y, mw = m->width, mh = m->height;
++	if (console && f->map_zoom > 0) {
++		int32_t vw, vh;
++		int64_t room_x, room_y;
++		double w, h;
++		kp_hud_view_size(f->world_w, f->world_h, &vw, &vh);
++		w = vw / f->map_zoom;
++		h = vh / f->map_zoom;
++		room_x = (int64_t)map_edge_room(w);
++		room_y = (int64_t)map_edge_room(h);
++		max_x = mw * KP_WORLD_TILE - (int64_t)ceil(w) + room_x;
++		max_y = mh * KP_WORLD_TILE - (int64_t)ceil(h) + room_y;
++		*x = *x > max_x ? max_x : *x < -room_x ? -room_x : *x;
++		*y = *y > max_y ? max_y : *y < -room_y ? -room_y : *y;
++		if (*x < -room_x) *x = -room_x;
++		if (*y < -room_y) *y = -room_y;
++		return;
++	}
+ 	max_x = mw * KP_WORLD_TILE - f->world_w;
+ 	max_y = mh * KP_WORLD_TILE - f->world_h;
+ 	if (console) {
+@@ -2533,9 +2576,12 @@ static int seats_start(KpFlow *f, const KpDataMission *entry, const KpSessionSta
+  * 0x40b220). */
+ static void view_terrain(const KpFlow *f, KpGame *g, int64_t cam_x, int64_t cam_y)
+ {
+-	int64_t x0 = cam_x / KP_WORLD_TILE, y0 = cam_y / KP_WORLD_TILE;
+-	kp_refresh_terrain_onscreen(g, x0, y0, (cam_x + f->world_w + KP_WORLD_TILE - 1) / KP_WORLD_TILE - x0,
+-		(cam_y + f->world_h + KP_WORLD_TILE - 1) / KP_WORLD_TILE - y0);
++	int64_t x0 = cam_x > 0 ? cam_x / KP_WORLD_TILE : 0, y0 = cam_y > 0 ? cam_y / KP_WORLD_TILE : 0;
++	int64_t x1 = (cam_x + kp_flow_map_span(f, f->world_w) + KP_WORLD_TILE - 1) / KP_WORLD_TILE;
++	int64_t y1 = (cam_y + kp_flow_map_span(f, f->world_h) + KP_WORLD_TILE - 1) / KP_WORLD_TILE;
++	if (x1 > g->map_w) x1 = g->map_w;
++	if (y1 > g->map_h) y1 = g->map_h;
++	if (x1 > x0 && y1 > y0) kp_refresh_terrain_onscreen(g, x0, y0, x1 - x0, y1 - y0);
+ }
+
+ typedef struct {
+@@ -4175,6 +4221,7 @@ static void hud_frame(KpFlow *f, int ticks)
+ 	int exit;
+ 	f->host.canvas_begin(f->host.ctx, f->hud.canvas);
+ 	pointer = f->host.pointer(f->host.ctx, &px, &py);
++	ui->map_zoom = f->map_zoom;
+ 	kp_hud_frame(&f->hud, f->world_w, f->world_h, now_ms(f), ticks, pointer, px, py, &f->cam_x, &f->cam_y, &moved,
+ 		&released);
+ 	f->host.canvas(f->host.ctx, f->hud.canvas);
+diff --git a/native/kp_app/kp_flow.h b/native/kp_app/kp_flow.h
+index 21b2cd0..e421f8e 100644
+--- a/native/kp_app/kp_flow.h
++++ b/native/kp_app/kp_flow.h
+@@ -212,6 +212,7 @@ typedef struct KpFlow {
+ 	int32_t world_w, world_h;
+ 	int fixed_screen;      /* a glue screen keeps the original's 640 x 480 */
+ 	int64_t cam_x, cam_y;
++	double map_zoom; /* zero before touch input, otherwise the map scale; HUD stays at the base scale */
+ 	int32_t game_w, game_h; /* the game's last logical screen (0: none): a new size keeps its view's centre */
+ 	/* the interface: one for the glue and its games */
+ 	KpUi *ui;
+@@ -378,6 +379,9 @@ int kp_flow_import_map(KpFlow *f, const char *name, const uint8_t *bytes, size_t
+ /* A picked file's name as an import names its copy (kp_flow_import_replay without the free name's suffix). */
+ void kp_flow_replay_import_name(const char *source, char *out, size_t size);
+ void kp_flow_clamp_camera(KpFlow *f);
++double kp_flow_map_scale(const KpFlow *f);
++double kp_flow_min_map_scale(const KpFlow *f);
++int32_t kp_flow_map_span(const KpFlow *f, int32_t span);
+ /* The picture's rectangle (win_x..win_h) for the screen shown: the safe area, or the whole drawable on a fixed screen. */
+ void kp_flow_picture(KpFlow *f);
+ /* --cine-play: the cinematics ids[0..n) at once, then the glue's main menu again (its music, which the movies
+diff --git a/native/kp_app/kp_hud.c b/native/kp_app/kp_hud.c
+index e0baed2..5f811fc 100644
+--- a/native/kp_app/kp_hud.c
++++ b/native/kp_app/kp_hud.c
+@@ -443,6 +443,10 @@ int kp_hud_frame(KpHud *h, int32_t w, int32_t hh, uint32_t now_ms, int steps, in
+ 	kp_ui_tick(ui, now_ms);
+ 	idle(ui);
+ 	kp_hud_view_size(w, hh, &vw, &vh);
++	if (ui->map_zoom > 0) {
++		vw = (int32_t)ceil(vw / ui->map_zoom);
++		vh = (int32_t)ceil(vh / ui->map_zoom);
++	}
+ 	kp_ui_set_view(ui, vw, vh);
+ 	/* UpdateGameUi 0x445020 runs on each pass of GameLoop 0x4451f0, a step or none: a selection's snapshot is the next
+ 	 * pass's (a right click in the selection's tick, the group's key and the click at once, gives the order) */
+@@ -564,6 +568,9 @@ static int32_t panel_at(const KpUi *ui, const KpCanvas *c, int32_t lx, int32_t l
+ 		int32_t w = d == c->pause.dialog ? c->pause.w : k->right - k->left + 1;
+ 		int32_t h = d == c->pause.dialog ? c->pause.h : k->bottom - k->top + 1;
+ 		if (c->pause.dialog >= 0 && c->pause.dialog != d) continue;
++		/* These HUD layers show information but do not own the map behind them. */
++		if (ui->single_slot && (d == ui->hud.resources || d == ui->hud.leaderboard ||
++			(d == ui->hud.textbox && ui->hud.textbox_mode == 0))) continue;
+ 		if (d == c->pause.dialog && pause_close_at(c, lx, ly)) return d;
+ 		if (kp_canvas_place(c, d, &px, &py) && lx >= px && lx < px + w && ly >= py && ly < py + h) {
+ 			return d;
+@@ -594,14 +601,18 @@ int kp_hud_touch_target(KpHud *h, int32_t lx, int32_t ly, int64_t cam_x, int64_t
+ 	if (h->has_composed) {
+ 		uint8_t index, alpha;
+ 		if (panel_at(ui, h->canvas, lx, ly) >= 0) return KP_TOUCH_PANEL;
+-		if (lx >= 0 && ly >= 0 && lx < h->canvas->w && ly < h->canvas->h) {
++		if (!ui->single_slot && lx >= 0 && ly >= 0 && lx < h->canvas->w && ly < h->canvas->h) {
+ 			kp_canvas_pixel(h->canvas, lx, ly, &index, &alpha);
+ 			if (alpha == CONSOLE_A) return KP_TOUCH_PANEL;
+ 		}
+ 	}
+ 	if (ui->modeless >= 0 && ui->single_slot) return KP_TOUCH_PANEL;
+-	if (lx >= ui->view_w || ly >= ui->view_h) return KP_TOUCH_PANEL; /* below the game view */
++	if (lx >= h->canvas->w || ly >= h->canvas->h - KP_HUD_CONSOLE_ROWS) return KP_TOUCH_PANEL; /* below the game view */
+ 	kp_ui_set_screen(ui, (int32_t)cam_x, (int32_t)cam_y);
++	if (ui->map_zoom > 0) {
++		lx = (int32_t)floor(lx / ui->map_zoom);
++		ly = (int32_t)floor(ly / ui->map_zoom);
++	}
+ 	switch (kp_ui_touch_target(ui, lx, ly)) {
+ 	case KP_UI_TOUCH_ORDER: return KP_TOUCH_ORDER;
+ 	case KP_UI_TOUCH_AIM: return KP_TOUCH_AIM;
+@@ -657,6 +668,7 @@ static int hud_point(const KpHud *h, int32_t d, int32_t lx, int32_t ly, int32_t
+ 		*x = *y = -1;
+ 		return -1;
+ 	}
++	if (h->ui->single_slot) return ly >= h->canvas->h - KP_HUD_CONSOLE_ROWS;
+ 	if (lx >= 0 && ly >= 0 && lx < h->canvas->w && ly < h->canvas->h) {
+ 		uint8_t index, alpha;
+ 		kp_canvas_pixel(h->canvas, lx, ly, &index, &alpha);
+@@ -688,6 +700,10 @@ void kp_hud_input(KpHud *h, int event, int32_t lx, int32_t ly, int64_t cam_x, in
+ 		}
+ 		over = hud_point(h, d, lx, ly, &x, &y);
+ 	}
++	if (over == 0 && ui->map_zoom > 0) {
++		x = (int32_t)floor(x / ui->map_zoom);
++		y = (int32_t)floor(y / ui->map_zoom);
++	}
+ 	h->buttons = kp_hud_buttons(h->buttons, event);
+ 	if (h->buttons == 0) h->gesture = -2;
+ 	kp_ui_set_over_console(ui, over);
+diff --git a/native/kp_app/kp_touch.c b/native/kp_app/kp_touch.c
+index 39c88f1..209aad4 100644
+--- a/native/kp_app/kp_touch.c
++++ b/native/kp_app/kp_touch.c
+@@ -115,6 +115,8 @@ int kp_touch_active(const KpTouch *t) { return t->count > 0; }
+
+ /* The second finger: a game-view gesture ends without its click and the two fingers move the view (a parked preview
+  * back where it was parked, the pointer's with it); a panel's press goes on (the second finger does nothing). */
++#include "kp_touch_map.h"
++
+ static void second_finger(KpTouch *t)
+ {
+ 	switch (t->state) {
+@@ -129,12 +131,13 @@ static void second_finger(KpTouch *t)
+ 			park(t, 0, 0, 0);
+ 		}
+ 		break;
+-	case KP_TOUCH_PRESS_VIEW: case KP_TOUCH_LONG:
++	case KP_TOUCH_PRESS_VIEW: case KP_TOUCH_LONG: case KP_TOUCH_PAN:
+ 		break;
+ 	default:
+ 		return;
+ 	}
+ 	t->state = KP_TOUCH_TWO;
++	t->map_pending = t->box_armed = 0;
+ 	t->has_last = 0;
+ 	two_measure(t, &t->mid_x, &t->mid_y, &t->spread);
+ 	t->rest_x = t->rest_y = 0;
+@@ -143,6 +146,11 @@ static void second_finger(KpTouch *t)
+ static void down(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ {
+ 	if (t->count >= 2 || finger_of(t, id) >= 0) return;
++	if (t->count == 1 && t->host.map_tap &&
++		(t->state == KP_TOUCH_PRESS_VIEW || t->state == KP_TOUCH_BOX || t->state == KP_TOUCH_PAN)) {
++		int target = t->host.target(t->host.ud, (int32_t)floor(x), (int32_t)floor(y));
++		if (target == KP_TOUCH_PANEL || target == KP_TOUCH_PANEL_BUTTON || target == KP_TOUCH_BUTTON) return;
++	}
+ 	t->finger[t->count].id = id;
+ 	t->finger[t->count].x = x;
+ 	t->finger[t->count].y = y;
+@@ -155,9 +163,26 @@ static void down(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 	t->start_ms = now_ms;
+ 	t->kind = t->host.target(t->host.ud, (int32_t)floor(x), (int32_t)floor(y));
+ 	t->off_x = t->off_y = 0;
++	t->velocity_x = t->velocity_y = 0;
++	t->rest_x = t->rest_y = 0;
++	t->pan_x = x;
++	t->pan_y = y;
++	t->pan_ms = now_ms;
++	t->motion_count = 0;
++	t->map_pair = 0;
+ 	t->placing = t->kind == KP_TOUCH_PLACE || t->kind == KP_TOUCH_GHOST;
+ 	/* a panel's touch: the preview is the pointer's again (a host button's moves no pointer) */
+ 	if (t->parked && !t->placing && t->kind != KP_TOUCH_BUTTON) park(t, 0, 0, 0);
++	if (t->host.map_tap && (t->kind == KP_TOUCH_SELECT || t->kind == KP_TOUCH_ORDER || t->placing)) {
++		t->map_pair = !t->placing && map_pair_at(t, x, y, now_ms, KP_TOUCH_DOUBLE_DP);
++		if (!t->map_pair && (t->placing || t->map_subject || !map_pair_at(t, x, y, now_ms, 84))) {
++			map_commit(t);
++			t->map_pending = 0;
++		}
++		t->state = KP_TOUCH_PRESS_VIEW;
++		return;
++	}
++	t->map_pending = t->box_armed = 0;
+ 	switch (t->kind) {
+ 	case KP_TOUCH_PANEL: {
+ 		int32_t row = t->host.list ? t->host.list(t->host.ud, (int32_t)floor(x), (int32_t)floor(y)) : 0;
+@@ -196,7 +221,7 @@ static void down(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 	}
+ }
+
+-static void move(KpTouch *t, int64_t id, double x, double y)
++static void move(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ {
+ 	int k = finger_of(t, id);
+ 	if (k < 0) return;
+@@ -207,6 +232,21 @@ static void move(KpTouch *t, int64_t id, double x, double y)
+ 		if (k == 0) mouse(t, KP_UI_MOUSE_MOVE, x, y);
+ 		break;
+ 	case KP_TOUCH_PRESS_VIEW:
++		if (t->host.map_tap) {
++			if (dist(t->start_x, t->start_y, x, y) <= 8 * t->px_per_dp) break;
++			if (!t->placing && (t->box_armed ||
++				(!t->map_subject && map_pair_at(t, t->start_x, t->start_y, t->start_ms, 84)))) {
++				t->state = KP_TOUCH_BOX;
++				t->map_pending = t->box_armed = 0;
++				mouse(t, KP_UI_MOUSE_MOVE, t->start_x, t->start_y);
++				mouse(t, KP_UI_LEFT_DOWN, t->start_x, t->start_y);
++				mouse(t, KP_UI_MOUSE_MOVE, x, y);
++				break;
++			}
++			t->map_pending = t->box_armed = 0;
++			t->state = KP_TOUCH_PAN;
++			goto pan_move;
++		}
+ 		if (dist(t->start_x, t->start_y, x, y) > KP_TOUCH_SLOP_DP * t->px_per_dp) {
+ 			t->state = KP_TOUCH_BOX;
+ 			t->has_last = 0;
+@@ -215,6 +255,16 @@ static void move(KpTouch *t, int64_t id, double x, double y)
+ 			mouse(t, KP_UI_MOUSE_MOVE, x, y);
+ 		}
+ 		break;
++	case KP_TOUCH_PAN:
++	pan_move:
++		if (k == 0 && (x != t->pan_x || y != t->pan_y)) {
++			double dx = x - t->pan_x, dy = y - t->pan_y;
++			sample_pan(t, dx, dy, now_ms);
++			map_pan(t, dx, dy);
++			t->pan_x = x;
++			t->pan_y = y;
++		}
++		break;
+ 	case KP_TOUCH_BOX:
+ 		mouse(t, KP_UI_MOUSE_MOVE, x, y);
+ 		break;
+@@ -263,10 +313,10 @@ static void move(KpTouch *t, int64_t id, double x, double y)
+ 		iy = (int32_t)trunc(dy);
+ 		t->rest_x = dx - ix;
+ 		t->rest_y = dy - iy;
+-		if ((ix != 0 || iy != 0) && t->host.pan) t->host.pan(t->host.ud, ix, iy);
+-		if (t->host.zoom && t->spread > 0 && spread > 0 && spread != t->spread) {
+-			t->host.zoom(t->host.ud, spread / t->spread, mx, my);
+-		}
++		if (t->host.zoom) {
++			double factor = t->spread >= 8 * t->px_per_dp && spread >= 8 * t->px_per_dp ? spread / t->spread : 1;
++			t->host.zoom(t->host.ud, factor, t->mid_x, t->mid_y, mx, my);
++		} else if ((ix != 0 || iy != 0) && t->host.pan) t->host.pan(t->host.ud, ix, iy);
+ 		t->mid_x = mx;
+ 		t->mid_y = my;
+ 		t->spread = spread;
+@@ -305,8 +355,14 @@ static void up(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 		remember(t, KP_TOUCH_PANEL, pair, t->start_x, t->start_y, now_ms);
+ 		break;
+ 	}
+-	case KP_TOUCH_PRESS_VIEW:
+-		tap(t, t->host.target(t->host.ud, (int32_t)floor(x), (int32_t)floor(y)), x, y, now_ms);
++	case KP_TOUCH_PRESS_VIEW: {
++		int target = t->host.target(t->host.ud, (int32_t)floor(x), (int32_t)floor(y));
++		if (t->host.map_tap) map_single_or_double(t, x, y, now_ms, target);
++		else tap(t, target, x, y, now_ms);
++		break;
++	}
++	case KP_TOUCH_PAN:
++		finish_pan(t, now_ms);
+ 		break;
+ 	case KP_TOUCH_BOX:
+ 		mouse(t, KP_UI_MOUSE_MOVE, x, y);
+@@ -341,8 +397,9 @@ static void up(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ void kp_touch_frame(KpTouch *t, uint32_t now_ms)
+ {
+ 	int kind;
++	if (t->host.map_tap && t->state == KP_TOUCH_IDLE) frame_map_touch(t, now_ms);
+ 	if (t->parked && t->state == KP_TOUCH_IDLE && !t->host.placing(t->host.ud)) park(t, 0, 0, 0); /* placed or cancelled */
+-	if (!t->parked && t->state == KP_TOUCH_IDLE && t->host.anchor && t->host.placing(t->host.ud)) {
++	if (!t->host.map_tap && !t->parked && t->state == KP_TOUCH_IDLE && t->host.anchor && t->host.placing(t->host.ud)) {
+ 		int32_t x, y;
+ 		/* an add-on's preview beside its parent waits for a tap, where a tap is the preview's (not under a panel or the
+ 		 * pad, which would take it) */
+@@ -353,7 +410,7 @@ void kp_touch_frame(KpTouch *t, uint32_t now_ms)
+ 		button(t, KP_TOUCH_BUTTON_LONG, t->start_x, t->start_y);
+ 		return;
+ 	}
+-	if (t->state != KP_TOUCH_PRESS_VIEW || now_ms - t->start_ms < KP_TOUCH_LONG_MS) return;
++	if (t->host.map_tap || t->state != KP_TOUCH_PRESS_VIEW || now_ms - t->start_ms < KP_TOUCH_LONG_MS) return;
+ 	/* the long press: the other one of the tap's two (an order where a tap selects, a selection where it orders) */
+ 	kind = t->host.target(t->host.ud, (int32_t)floor(t->start_x), (int32_t)floor(t->start_y));
+ 	t->state = KP_TOUCH_LONG;
+@@ -369,14 +426,15 @@ void kp_touch_cancel(KpTouch *t)
+ 	if (t->state == KP_TOUCH_PRESS_BUTTON || t->state == KP_TOUCH_BUTTON_HELD) button(t, KP_TOUCH_BUTTON_END, 0, 0);
+ 	t->count = 0;
+ 	t->state = KP_TOUCH_IDLE;
+-	t->has_last = 0;
++	t->has_last = t->map_pending = t->box_armed = 0;
++	t->velocity_x = t->velocity_y = 0;
+ }
+
+ void kp_touch_event(KpTouch *t, int type, int64_t id, double x, double y, uint32_t now_ms)
+ {
+ 	switch (type) {
+ 	case KP_TOUCH_DOWN: down(t, id, x, y, now_ms); break;
+-	case KP_TOUCH_MOVE: move(t, id, x, y); break;
++	case KP_TOUCH_MOVE: move(t, id, x, y, now_ms); break;
+ 	case KP_TOUCH_UP: up(t, id, x, y, now_ms); break;
+ 	default: kp_touch_cancel(t); break;
+ 	}
+diff --git a/native/kp_app/kp_touch.h b/native/kp_app/kp_touch.h
+index 4ae5c97..4d309c8 100644
+--- a/native/kp_app/kp_touch.h
++++ b/native/kp_app/kp_touch.h
+@@ -41,6 +41,8 @@ enum { KP_TOUCH_PANEL, KP_TOUCH_SELECT, KP_TOUCH_ORDER, KP_TOUCH_AIM, KP_TOUCH_B
+
+ /* A host button's moments: pressed at the touch, tapped at a lift (the host tells whether the lift is on it), held
+  * long (at the long press's time), let go (after a long press, or a cancel). */
++enum { KP_TOUCH_TAP_REMEMBER, KP_TOUCH_TAP_SELECT, KP_TOUCH_TAP_DOUBLE, KP_TOUCH_TAP_PREVIEW };
++
+ enum { KP_TOUCH_BUTTON_PRESS, KP_TOUCH_BUTTON_TAP, KP_TOUCH_BUTTON_LONG, KP_TOUCH_BUTTON_END };
+
+ /* The gestures' thresholds, in dp (a 160 dpi pixel) and milliseconds. */
+@@ -67,7 +69,10 @@ typedef struct {
+ 	/* the view's content moves by (dx, dy) logical pixels (the fingers' way) */
+ 	void (*pan)(void *ud, int32_t dx, int32_t dy);
+ 	/* the view zooms by factor around the logical point (NULL: no zoom) */
+-	void (*zoom)(void *ud, double factor, double x, double y);
++	void (*zoom)(void *ud, double factor, double from_x, double from_y, double to_x, double to_y);
++	/* Optional mobile game controls; panel and native mouse input still use the ordinary events. */
++	int (*map_hit)(void *ud, int32_t x, int32_t y, double margin);
++	void (*map_tap)(void *ud, int action, int32_t x, int32_t y, int subject);
+ 	/* a host button's moment (KP_TOUCH_BUTTON_*) at the logical point (NULL: no buttons) */
+ 	void (*button)(void *ud, int moment, int32_t x, int32_t y);
+ 	/* the row height in logical pixels of a panel's list that scrolls at the logical point, 0 none (NULL: no lists) */
+@@ -78,13 +83,18 @@ typedef struct {
+
+ enum { KP_TOUCH_IDLE, KP_TOUCH_PRESS_PANEL, KP_TOUCH_PRESS_VIEW, KP_TOUCH_BOX, KP_TOUCH_AIMING, KP_TOUCH_LONG,
+ 	KP_TOUCH_TWO, KP_TOUCH_SPENT, KP_TOUCH_PRESS_BUTTON, KP_TOUCH_BUTTON_HELD, KP_TOUCH_CONFIRM, KP_TOUCH_PRESS_LIST,
+-	KP_TOUCH_SCROLL };
++	KP_TOUCH_SCROLL, KP_TOUCH_PAN };
+
+ typedef struct {
+ 	int64_t id;
+ 	double x, y;
+ } KpTouchFinger;
+
++typedef struct {
++	uint32_t from, to;
++	double dx, dy;
++} KpTouchMotion;
++
+ typedef struct {
+ 	KpTouchHost host;
+ 	double px_per_dp; /* the logical screen's pixels per dp */
+@@ -108,6 +118,12 @@ typedef struct {
+ 	double park_x, park_y, off_x, off_y;
+ 	/* a list's drag: its row height, the finger's y its rows count from */
+ 	double row_h, scroll_y;
++	/* Mobile map input: deferred selection, the second tap's box and swipe inertia. */
++	int map_subject, map_pending, map_committed, map_pair, box_armed;
++	double tap_x, tap_y, pan_x, pan_y, velocity_x, velocity_y;
++	uint32_t tap_ms, pan_ms;
++	KpTouchMotion motion[32];
++	unsigned motion_count;
+ } KpTouch;
+
+ void kp_touch_init(KpTouch *t, const KpTouchHost *host);
+diff --git a/native/kp_app/kp_touch_map.h b/native/kp_app/kp_touch_map.h
+new file mode 100644
+index 0000000..1426e6b
+--- /dev/null
++++ b/native/kp_app/kp_touch_map.h
+@@ -0,0 +1,125 @@
++/* The mobile map's tap timing and camera response match the Warcraft II port. */
++enum { MAP_TAP_MS = 300, MAP_SELECT_MS = 100, MAP_FLICK_MS = 90, MAP_FLICK_PAUSE = 120 };
++
++static int map_pair_at(const KpTouch *t, double x, double y, uint32_t now, double radius)
++{
++	return t->map_pending && now - t->tap_ms <= MAP_TAP_MS &&
++		dist(t->tap_x, t->tap_y, x, y) <= radius * t->px_per_dp;
++}
++
++static void map_tap(KpTouch *t, int action, double x, double y, int subject)
++{
++	t->host.map_tap(t->host.ud, action, (int32_t)floor(x), (int32_t)floor(y), subject);
++}
++
++static void map_commit(KpTouch *t)
++{
++	if (!t->map_pending || t->map_committed) return;
++	map_tap(t, KP_TOUCH_TAP_SELECT, t->tap_x, t->tap_y, t->map_subject);
++	t->map_committed = 1;
++}
++
++static void map_single_or_double(KpTouch *t, double x, double y, uint32_t now, int target)
++{
++	int subject;
++	if (t->placing) {
++		if (target == KP_TOUCH_PLACE || target == KP_TOUCH_GHOST) map_tap(t, KP_TOUCH_TAP_PREVIEW, x, y, 0);
++		return;
++	}
++	if (target != KP_TOUCH_SELECT && target != KP_TOUCH_ORDER) return;
++	subject = t->host.map_hit(t->host.ud, (int32_t)floor(x), (int32_t)floor(y), 7 * t->px_per_dp);
++	if (t->map_pair && subject == t->map_subject) {
++		t->map_pending = 0;
++		if (!subject) t->box_armed = 1;
++		else map_tap(t, KP_TOUCH_TAP_DOUBLE, x, y, subject);
++		return;
++	}
++	map_commit(t);
++	t->box_armed = 0;
++	t->map_pending = 1;
++	t->map_committed = 0;
++	t->tap_x = x;
++	t->tap_y = y;
++	t->tap_ms = now;
++	t->map_subject = subject;
++	map_tap(t, KP_TOUCH_TAP_REMEMBER, x, y, subject);
++}
++
++static void map_pan(KpTouch *t, double dx, double dy)
++{
++	double x = t->rest_x + dx, y = t->rest_y + dy;
++	int32_t ix = (int32_t)trunc(x), iy = (int32_t)trunc(y);
++	t->rest_x = x - ix;
++	t->rest_y = y - iy;
++	if (ix || iy) t->host.pan(t->host.ud, ix, iy);
++}
++
++static void drop_motion(KpTouch *t)
++{
++	t->motion_count--;
++	memmove(t->motion, t->motion + 1, t->motion_count * sizeof *t->motion);
++}
++
++static void sample_pan(KpTouch *t, double dx, double dy, uint32_t now)
++{
++	KpTouchMotion *last = t->motion_count ? &t->motion[t->motion_count - 1] : NULL;
++	uint32_t elapsed = now - t->pan_ms;
++	double distance = hypot(dx, dy);
++	if (elapsed >= MAP_FLICK_PAUSE || (last && distance >= 5 * t->px_per_dp &&
++		dx * last->dx + dy * last->dy < -.35 * distance * hypot(last->dx, last->dy))) t->motion_count = 0;
++	while (t->motion_count && now - t->motion[0].to >= MAP_FLICK_MS) drop_motion(t);
++	if (t->motion_count && elapsed == 0) {
++		last = &t->motion[t->motion_count - 1];
++		last->dx += dx;
++		last->dy += dy;
++	} else {
++		if (t->motion_count == sizeof t->motion / sizeof *t->motion) drop_motion(t);
++		elapsed = elapsed < 8 ? 8 : elapsed > MAP_FLICK_MS ? MAP_FLICK_MS : elapsed;
++		t->motion[t->motion_count++] = (KpTouchMotion){ now - elapsed, now, dx, dy };
++	}
++	t->pan_ms = now;
++}
++
++static void finish_pan(KpTouch *t, uint32_t now)
++{
++	double x = 0, y = 0, rx = 0, ry = 0, span, release, speed, terminal, pause, limit;
++	unsigned i;
++	uint32_t age = now - t->pan_ms;
++	if (!t->motion_count || age >= MAP_FLICK_PAUSE) return;
++	span = fmin(MAP_FLICK_MS, t->pan_ms - t->motion[0].from);
++	release = fmin(span, 40);
++	for (i = 0; i < t->motion_count; i++) {
++		const KpTouchMotion *m = &t->motion[i];
++		double from = t->pan_ms - m->from, to = t->pan_ms - m->to;
++		double ratio = fmax(0, fmin(span, from) - to) / (from - to);
++		double tail = fmax(0, fmin(release, from) - to) / (from - to);
++		x += m->dx * ratio;
++		y += m->dy * ratio;
++		rx += m->dx * tail;
++		ry += m->dy * tail;
++	}
++	speed = hypot(x, y) / fmax(8, span);
++	terminal = hypot(rx, ry) / fmax(8, release);
++	if (hypot(x, y) < 12 * t->px_per_dp || fmin(speed, terminal) < .31 * t->px_per_dp) return;
++	limit = fmin(fmin(speed, terminal), 4 * t->px_per_dp);
++	pause = fmax(0, (double)age - 25) / (MAP_FLICK_PAUSE - 25);
++	limit *= (1 - pause * pause) / (speed * fmax(8, span));
++	t->velocity_x = x * limit;
++	t->velocity_y = y * limit;
++	t->pan_ms = now;
++}
++
++static void frame_map_touch(KpTouch *t, uint32_t now)
++{
++	if (t->map_pending && now - t->tap_ms >= MAP_SELECT_MS) map_commit(t);
++	if (now - t->tap_ms > MAP_TAP_MS) t->map_pending = 0;
++	if (t->velocity_x != 0 || t->velocity_y != 0) {
++		double elapsed = fmin(80, now - t->pan_ms);
++		double remaining = exp(-elapsed / 310);
++		map_pan(t, t->velocity_x * 310 * (1 - remaining), t->velocity_y * 310 * (1 - remaining));
++		t->velocity_x *= remaining;
++		t->velocity_y *= remaining;
++		t->pan_ms = now;
++		if (hypot(t->velocity_x, t->velocity_y) < .015 * t->px_per_dp) t->velocity_x = t->velocity_y = 0;
++	}
++}
+diff --git a/native/kp_app/sdl/kp_app.h b/native/kp_app/sdl/kp_app.h
+index 78b6528..41c630c 100644
+--- a/native/kp_app/sdl/kp_app.h
++++ b/native/kp_app/sdl/kp_app.h
+@@ -314,6 +314,7 @@ struct KpApp {
+ 	int32_t mouse_lx, mouse_ly;
+ 	/* the touch layer (ADR 0014): the last real device chose the mode; the cursor shows only while a finger aims */
+ 	KpTouch touch;
++	double touch_camera_x, touch_camera_y;
+ 	int touch_mode, touch_aim;
+ 	int32_t touch_screen[3]; /* the screen its gesture began on: the glue's or the game's, the logical size */
+ 	/* the vector text (ADR 0011): the font of the interface it was made from */
+diff --git a/native/kp_app/sdl/kp_app_flow.c b/native/kp_app/sdl/kp_app_flow.c
+index 84e40f7..4393a3e 100644
+--- a/native/kp_app/sdl/kp_app_flow.c
++++ b/native/kp_app/sdl/kp_app_flow.c
+@@ -48,7 +48,14 @@ static void host_lan_lock(void *ctx, int on)
+ }
+ #endif
+
+-static int host_world_build(void *ctx, char *err, size_t err_size) { return kp_world_build((KpApp *)ctx, err, err_size); }
++static int host_world_build(void *ctx, char *err, size_t err_size)
++{
++	KpApp *a = (KpApp *)ctx;
++	a->flow.map_zoom = 0;
++	if (a->flow.ui) a->flow.ui->map_zoom = 0;
++	kp_touch_cancel(&a->touch);
++	return kp_world_build(a, err, err_size);
++}
+
+ static void host_world_free(void *ctx) { kp_world_free((KpApp *)ctx); }
+
+@@ -64,7 +71,8 @@ static void host_world_frame(void *ctx, int ticks, double fraction, int restart)
+ 	}
+ 	kp_world_frame(a, ticks, fraction);
+ 	if (a->flags.fog) {
+-		kp_fog_layer_update(&a->world.fog, f->session->g, f->cam_x, f->cam_y, f->world_w, f->world_h);
++		kp_fog_layer_update(&a->world.fog, f->session->g, f->cam_x, f->cam_y,
++			kp_flow_map_span(f, f->world_w), kp_flow_map_span(f, f->world_h));
+ 		kp_gfx_fog(a->gfx, &a->world.fog, a->data.palettes.tilesets[a->world.mission->tileset & 7].dark);
+ 	} else {
+ 		kp_gfx_fog(a->gfx, NULL, NULL);
+diff --git a/native/kp_app/sdl/kp_app_input.c b/native/kp_app/sdl/kp_app_input.c
+index c175879..66febc2 100644
+--- a/native/kp_app/sdl/kp_app_input.c
++++ b/native/kp_app/sdl/kp_app_input.c
+@@ -13,6 +13,9 @@ EM_JS(int, take_mission_action, (void), {
+ EM_JS(int, take_random_action, (void), {
+ 	return Module.kpLauncher?.menuUI?.randomMap?.takeAction() || 0;
+ })
++EM_JS(int, mobile_build_buttons, (int active, int valid, double bottom), {
++	return Module.kpLauncher?.menuUI?.placement(active, valid, bottom) || 0;
++})
+ #endif
+
+ #include <math.h>
+@@ -287,15 +290,102 @@ static void touch_aim(void *ud, int shown, int32_t x, int32_t y)
+ 	a->mouse_ly = y;
+ }
+
++static void touch_camera_delta(KpApp *a, double dx, double dy)
++{
++	double px = a->touch_camera_x + dx, py = a->touch_camera_y + dy;
++	int64_t ix = (int64_t)llround(px), iy = (int64_t)llround(py);
++	int64_t x = a->flow.cam_x + ix, y = a->flow.cam_y + iy;
++	a->flow.cam_x = x;
++	a->flow.cam_y = y;
++	kp_flow_clamp_camera(&a->flow);
++	a->touch_camera_x = x == a->flow.cam_x ? px - (double)ix : 0;
++	a->touch_camera_y = y == a->flow.cam_y ? py - (double)iy : 0;
++	if (x != a->flow.cam_x) a->touch.velocity_x = 0;
++	if (y != a->flow.cam_y) a->touch.velocity_y = 0;
++}
++
+ static void touch_pan(void *ud, int32_t dx, int32_t dy)
+ {
+ 	KpApp *a = (KpApp *)ud;
+ 	if (kp_flow_glue_active(&a->flow) || !console_on(a)) return;
+-	a->flow.cam_x -= dx;
+-	a->flow.cam_y -= dy;
+-	kp_flow_clamp_camera(&a->flow);
++	double zoom = kp_flow_map_scale(&a->flow);
++	touch_camera_delta(a, -dx / zoom, -dy / zoom);
++}
++
++#ifdef __EMSCRIPTEN__
++static int mobile_map(const KpApp *a)
++{
++	return a->flow.launcher && a->flow.playing && !kp_flow_glue_active(&a->flow) &&
++		console_on(a) && a->flow.ui->modeless < 0;
+ }
+
++static void touch_zoom(void *ud, double factor, double from_x, double from_y, double to_x, double to_y)
++{
++	KpApp *a = (KpApp *)ud;
++	KpFlow *f = &a->flow;
++	double previous, next;
++	if (!mobile_map(a)) return;
++	previous = kp_flow_map_scale(f);
++	next = fmin(1, fmax(kp_flow_min_map_scale(f), previous * factor));
++	f->map_zoom = f->ui->map_zoom = next;
++	touch_camera_delta(a, from_x / previous - to_x / next, from_y / previous - to_y / next);
++}
++
++static int mobile_hit(void *ud, int32_t x, int32_t y, double margin)
++{
++	KpApp *a = (KpApp *)ud;
++	KpFlow *f = &a->flow;
++	double zoom = kp_flow_map_scale(f);
++	if (!mobile_map(a)) return 0;
++	kp_ui_set_screen(f->ui, (int32_t)f->cam_x, (int32_t)f->cam_y);
++	return kp_ui_map_touch_hit(f->ui, (int32_t)floor(x / zoom), (int32_t)floor(y / zoom), (int32_t)ceil(margin / zoom));
++}
++
++static void mobile_tap(void *ud, int action, int32_t x, int32_t y, int subject)
++{
++	KpApp *a = (KpApp *)ud;
++	KpFlow *f = &a->flow;
++	KpUi *ui = f->ui;
++	double zoom = kp_flow_map_scale(f);
++	if (!mobile_map(a) || ui->input.targeting) return;
++	kp_ui_set_screen(ui, (int32_t)f->cam_x, (int32_t)f->cam_y);
++	x = (int32_t)floor(x / zoom);
++	y = (int32_t)floor(y / zoom);
++	if (action == KP_TOUCH_TAP_PREVIEW) {
++		if (touch_placing(a)) kp_ui_touch_build_preview(ui, x, y);
++		return;
++	}
++	if (touch_placing(a)) return;
++	switch (action) {
++	case KP_TOUCH_TAP_REMEMBER: kp_ui_map_touch_remember(ui); break;
++	case KP_TOUCH_TAP_SELECT: kp_ui_map_touch_select(ui, subject); break;
++	case KP_TOUCH_TAP_DOUBLE: kp_ui_map_touch_double(ui, x, y, subject); break;
++	default: break;
++	}
++}
++
++static void mobile_placement(KpApp *a)
++{
++	KpFlow *f = &a->flow;
++	KpUi *ui = f->ui;
++	int active = a->touch_mode && mobile_map(a) && touch_placing(a);
++	int action, valid = 0;
++	double bottom = 0;
++	if (active) {
++		int32_t x, y;
++		kp_ui_set_screen(ui, (int32_t)f->cam_x, (int32_t)f->cam_y);
++		if (kp_ui_placement_take_anchor(ui, &x, &y)) kp_ui_touch_build_preview(ui, x, y);
++		valid = ui->placement.touch_pinned && ui->placement.error == 0;
++		bottom = f->hud.canvas->hud_insets[3] + (KP_HUD_CONSOLE_ROWS + 12.0) / f->world_h;
++	}
++	action = mobile_build_buttons(active, valid, bottom);
++	if (!active || !action) return;
++	kp_touch_cancel(&a->touch);
++	if (action < 0) kp_ui_end_placement(ui);
++	else kp_ui_touch_build_confirm(ui);
++}
++#endif
++
+ static int32_t touch_list(void *ud, int32_t x, int32_t y)
+ {
+ 	KpApp *a = (KpApp *)ud;
+@@ -344,7 +434,10 @@ static void input_mode(KpApp *a, int touch)
+ 	a->touch_mode = touch;
+ 	a->touch_aim = 0;
+ 	if (touch && a->flow.ui && console_on(a)) kp_ui_cursor_set(a->flow.ui, 0);
+-	if (!touch) kp_touch_cancel(&a->touch);
++	if (!touch) {
++		kp_touch_cancel(&a->touch);
++		if (a->flow.ui) a->flow.ui->placement.touch_pinned = 0;
++	}
+ }
+
+ static uint32_t clock_ms(const KpApp *a) { return (uint32_t)(kp_app_now(a) * 1000); }
+@@ -358,7 +451,20 @@ static void screen_key(const KpApp *a, int32_t key[3])
+
+ void kp_input_finger(KpApp *a, int type, int64_t id, double lx, double ly)
+ {
+-	if (type == KP_TOUCH_DOWN && !kp_touch_active(&a->touch)) screen_key(a, a->touch_screen);
++	if (type == KP_TOUCH_DOWN && !kp_touch_active(&a->touch)) {
++		screen_key(a, a->touch_screen);
++		a->touch_camera_x = a->touch_camera_y = 0;
++#ifdef __EMSCRIPTEN__
++		if (a->flow.launcher) {
++			int target = touch_target(a, (int32_t)lx, (int32_t)ly);
++			a->touch.host.zoom = touch_zoom;
++			a->touch.host.map_hit = mobile_hit;
++			a->touch.host.map_tap = mobile_tap;
++			if (mobile_map(a) && a->flow.map_zoom == 0 && target != KP_TOUCH_PANEL && target != KP_TOUCH_PANEL_BUTTON)
++				a->flow.map_zoom = a->flow.ui->map_zoom = 1;
++		}
++#endif
++	}
+ 	input_mode(a, 1);
+ 	kp_touch_event(&a->touch, type, id, lx, ly, clock_ms(a));
+ }
+@@ -383,7 +489,17 @@ void kp_input_frame(KpApp *a)
+ 	if (a->flow.hud_on) kp_hud_pad(&a->flow.hud, a->touch_mode, px_per_dp); /* the touch pad in the touch mode's games */
+ #endif
+ 	screen_key(a, key);
+-	if (kp_touch_active(&a->touch) && memcmp(key, a->touch_screen, sizeof key) != 0) kp_touch_cancel(&a->touch);
++	if (memcmp(key, a->touch_screen, sizeof key) != 0 &&
++		(kp_touch_active(&a->touch) || a->touch.map_pending || a->touch.box_armed ||
++		a->touch.velocity_x != 0 || a->touch.velocity_y != 0)) kp_touch_cancel(&a->touch);
++#ifdef __EMSCRIPTEN__
++	if (a->flow.launcher) {
++		if (a->flow.ui) a->flow.ui->touch_placement = a->touch_mode != 0;
++		if (!mobile_map(a) && (a->touch.map_pending || a->touch.box_armed || a->touch.velocity_x != 0 || a->touch.velocity_y != 0))
++			kp_touch_cancel(&a->touch);
++		mobile_placement(a);
++	}
++#endif
+ 	kp_touch_frame(&a->touch, clock_ms(a));
+ }
+
+diff --git a/native/kp_app/sdl/kp_app_world.c b/native/kp_app/sdl/kp_app_world.c
+index acf5573..c21bac5 100644
+--- a/native/kp_app/sdl/kp_app_world.c
++++ b/native/kp_app/sdl/kp_app_world.c
+@@ -758,8 +758,8 @@ KpRect kp_world_view(const KpApp *a)
+ 	KpRect v;
+ 	v.left = (int32_t)a->flow.cam_x;
+ 	v.top = (int32_t)a->flow.cam_y;
+-	v.right = (int32_t)a->flow.cam_x + a->flow.world_w;
+-	v.bottom = (int32_t)a->flow.cam_y + a->flow.world_h;
++	v.right = (int32_t)a->flow.cam_x + kp_flow_map_span(&a->flow, a->flow.world_w);
++	v.bottom = (int32_t)a->flow.cam_y + kp_flow_map_span(&a->flow, a->flow.world_h);
+ 	return v;
+ }
+
+@@ -915,6 +915,7 @@ void kp_world_draw(KpApp *a)
+ 	f.scale = a->flow.scale;
+ 	f.world_w = a->flow.world_w;
+ 	f.world_h = a->flow.world_h;
++	f.map_zoom = a->flow.map_zoom;
+ 	f.cam_x = a->flow.cam_x;
+ 	f.cam_y = a->flow.cam_y;
+ 	f.interp = a->world.active ? a->interp : 1;
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index 0198d14..5b93e41 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -529,6 +529,7 @@ typedef struct {
+ 	uint16_t command_size[KP_UI_COMMANDS];
+ 	int command_count, command_first;
+ 	size_t command_used;
++	uint16_t touch_prior[KP_UI_SLOTS];
+ } KpUiInput;
+ /* The building placement's preview (kp_ui_placebox.c; placebox.cpp, atlas P27): the bitmaps of the placed type (k 1)
+  * and of an add-on's parent (k 0) with their ghosts and stippled cells, and screen layers 3 + k that show them. */
+@@ -544,6 +545,7 @@ typedef struct {
+ 	uint8_t positioned;               /* the pointer has placed the layers once (a panel's touch then leaves them) */
+ 	uint8_t anchored;                 /* an add-on's preview put beside its parent, for the host to take once (phase 10) */
+ 	int32_t anchor_x, anchor_y;       /* the view point of that preview */
++	uint8_t touch_pinned;
+ } KpUiPlacement;
+ typedef struct KpUiControl KpUiControl;
+ struct KpGame;
+@@ -1587,6 +1589,8 @@ struct KpUi {
+ 	/* The game view in pixels: the original's 640 x 400 (0x666430, the screen above the console); a wider layout's view
+ 	 * keeps that height and widens (plan section 2a; kp_ui_set_view) */
+ 	int32_t view_w, view_h;
++	double map_zoom; /* zero for the original view and 1:1 layout */
++	uint8_t touch_placement;
+ 	uint8_t cpu_throttle;            /* 0x6aaa64 */
+ 	struct KpUiOptionsBlock options_snapshot; /* the open options dialog's (+0x26) */
+ 	uint8_t options_pending;         /* ours: the open options dialog has no answer yet; closed so, it is put back */
+@@ -2191,6 +2195,10 @@ void kp_ui_cursor_animate(KpUi *ui);
+  * the placement's footprint as the preview shows it now). Reads only. */
+ enum { KP_UI_TOUCH_PANEL, KP_UI_TOUCH_SELECT, KP_UI_TOUCH_ORDER, KP_UI_TOUCH_AIM, KP_UI_TOUCH_PLACE, KP_UI_TOUCH_GHOST };
+ int kp_ui_touch_target(KpUi *ui, int32_t x, int32_t y);
++int kp_ui_map_touch_hit(KpUi *ui, int32_t x, int32_t y, int32_t margin);
++void kp_ui_map_touch_remember(KpUi *ui);
++void kp_ui_map_touch_select(KpUi *ui, int subject);
++void kp_ui_map_touch_double(KpUi *ui, int32_t x, int32_t y, int subject);
+ /* The touch pad (phase 10, ADR 0014 point 4; ours, not the original's): a column of buttons drawn into s (index 0
+  * where no button is) in the game's font, with the outline of the tooltip's box and a fill of the translucent dialogs'
+  * blend colour (kp_ui_canvas_translucent); buttons[0..count) top first (KP_UI_PAD_*: a group 0..9, Shift, the groups'
+@@ -2990,6 +2998,8 @@ void kp_ui_game_view_update(KpUi *ui);
+  * FreePlacementBitmaps 0x47ce20 with the layers hidden. */
+ void kp_ui_placement_prepare(KpUi *ui, int k, uint16_t type);
+ void kp_ui_placement_update(KpUi *ui);
++void kp_ui_touch_build_preview(KpUi *ui, int32_t x, int32_t y);
++void kp_ui_touch_build_confirm(KpUi *ui);
+ /* ScreenToPlacementTile 0x47d490: the tile under the game view's point (x, y) and the point snapped to the tile's
+  * top-left on the view (a negative coordinate, the view's partial first column or row, moves on by a tile). Returns 0
+  * outside the view. */
+diff --git a/native/kp_core/src/ui/kp_ui_canvas.c b/native/kp_core/src/ui/kp_ui_canvas.c
+index 3cfd03a..eb21c4c 100644
+--- a/native/kp_core/src/ui/kp_ui_canvas.c
++++ b/native/kp_core/src/ui/kp_ui_canvas.c
+@@ -899,7 +899,9 @@ static void draw_marker(KpUi *ui, KpUiCanvas *c, const int32_t clip[4], int32_t
+ 		if ((size_t)(rec - f->data) + 8 > f->size) continue;
+ 		left = kp_s16((uint32_t)w->spr.x[s]) + w->img.xoff[i] + rec[0] - (f->data[2] | f->data[3] << 8) / 2;
+ 		top = kp_s16((uint32_t)w->spr.y[s]) + w->img.yoff[i] + rec[1] - (f->data[4] | f->data[5] << 8) / 2;
+-		grp_frame_view(ui, c, clip, f, frame, x + left - ui->input.screen_x, y + top - ui->input.screen_y);
++		double zoom = ui->map_zoom > 0 ? ui->map_zoom : 1;
++		grp_frame_view(ui, c, clip, f, frame, x + (int32_t)((left - ui->input.screen_x) * zoom),
++			y + (int32_t)((top - ui->input.screen_y) * zoom));
+ 	}
+ }
+
+@@ -912,10 +914,16 @@ static void draw_placement(const KpUi *ui, KpUiCanvas *c, const int32_t clip[4],
+ 		const KpUiSurface *b = &ui->placement.bitmap[k];
+ 		int32_t i, j;
+ 		if (!ui->placement.shown[k] || b->pixels == NULL) continue;
+-		for (j = 0; j < b->h; j++) {
+-			for (i = 0; i < b->w; i++) {
+-				uint8_t v = b->pixels[(size_t)j * (size_t)b->w + (size_t)i];
+-				if (v != 0) put_view(c, clip, x + ui->placement.x[k] + i, y + ui->placement.y[k] + j, v);
++		double zoom = ui->map_zoom > 0 ? ui->map_zoom : 1;
++		int32_t px = (int32_t)(ui->placement.x[k] * zoom), py = (int32_t)(ui->placement.y[k] * zoom);
++		int32_t width = (int32_t)(b->w * zoom), height = (int32_t)(b->h * zoom);
++		for (j = 0; j < height; j++) {
++			for (i = 0; i < width; i++) {
++				size_t sx = (size_t)(i / zoom), sy = (size_t)(j / zoom);
++				uint8_t v = b->pixels[sy * (size_t)b->w + sx];
++				/* A half-scale sample can fall entirely between the stipple pixels. */
++				if (v == 0 && zoom < 1 && sx + 1 < (size_t)b->w) v = b->pixels[sy * (size_t)b->w + sx + 1];
++				if (v != 0) put_view(c, clip, x + px + i, y + py + j, v);
+ 			}
+ 		}
+ 	}
+@@ -925,15 +933,17 @@ void kp_ui_canvas_game_view(KpUi *ui, KpUiCanvas *c, int32_t x, int32_t y)
+ {
+ 	const KpUiInput *p = &ui->input;
+ 	int32_t clip[4];
++	double zoom = ui->map_zoom > 0 ? ui->map_zoom : 1;
+ 	c->seq++;
+ 	if (ui->game == NULL) return;
+ 	clip[0] = x;
+ 	clip[1] = y;
+-	clip[2] = x + ui->view_w;
+-	clip[3] = y + ui->view_h;
++	clip[2] = x + (int32_t)(ui->view_w * zoom);
++	clip[3] = y + (int32_t)(ui->view_h * zoom);
+ 	/* DrawDragBox 0x4bcc40: an active box while a mouse button is down (with none it ended, kp_ui_game_view_update) */
+ 	if (p->box && p->mouse_state != 0) {
+-		outline_view(c, clip, x + p->box_left, y + p->box_top, x + p->box_right, y + p->box_bottom,
++		outline_view(c, clip, x + (int32_t)(p->box_left * zoom), y + (int32_t)(p->box_top * zoom),
++			x + (int32_t)(p->box_right * zoom), y + (int32_t)(p->box_bottom * zoom),
+ 			ui->ui_colours[COLOUR_DRAG_BOX]);
+ 	}
+ 	if (kp_scalar(ui->game, KP_ORDER_MARKER) != 0) draw_marker(ui, c, clip, x, y);
+diff --git a/native/kp_core/src/ui/kp_ui_input.c b/native/kp_core/src/ui/kp_ui_input.c
+index 028a653..02ffe77 100644
+--- a/native/kp_core/src/ui/kp_ui_input.c
++++ b/native/kp_core/src/ui/kp_ui_input.c
+@@ -8,6 +8,8 @@
+ #include <stdio.h>
+ #include <string.h>
+
++#include <stdlib.h>
++
+ #include "kp_game.h"
+ #include "kp_ids.h"
+
+@@ -411,7 +413,7 @@ static int visible(KpGame *g, int64_t n, int pick)
+ }
+
+ /* GetSpriteClickableBounds 0x4160e0 with IsPointInSpriteBounds 0x416980. */
+-static int in_sprite_bounds(KpImages *w, int32_t s, int32_t x, int32_t y)
++static int sprite_bounds(KpImages *w, int32_t s, int32_t *left, int32_t *top, int32_t *right, int32_t *bottom)
+ {
+ 	int32_t i, l = 0, t = 0, r = 0, b = 0, any = 0;
+ 	for (i = w->spr.images[s].head; i != KP_NONE; i = w->img.next[i]) {
+@@ -430,7 +432,17 @@ static int in_sprite_bounds(KpImages *w, int32_t s, int32_t x, int32_t y)
+ 	}
+ 	/* A sprite without a clickable image leaves the caller's rectangle unset in the original (stack residue, 0x4160e0):
+ 	 * a miss here; the corpus meets it (defiler_spells, 711 times in the plays) with the same picks */
+-	return any && l <= x && x < r && t <= y && y < b;
++	*left = l;
++	*top = t;
++	*right = r;
++	*bottom = b;
++	return any;
++}
++
++static int in_sprite_bounds(KpImages *w, int32_t s, int32_t x, int32_t y)
++{
++	int32_t l, t, r, b;
++	return sprite_bounds(w, s, &l, &t, &r, &b) && l <= x && x < r && t <= y && y < b;
+ }
+
+ /* ImageHitTest 0x40fdc0. */
+@@ -839,22 +851,18 @@ static int right_click_feedback(KpUi *ui, int64_t target)
+ }
+
+ /* RightClickInGame 0x47f300: the normal mode's right button. */
+-static void right_click(KpUi *ui, KpUiEvent *e)
++static void right_click_at(KpUi *ui, int32_t mx, int32_t my, int64_t u)
+ {
+ 	KpGame *g = game(ui);
+ 	KpUiInput *p = in(ui);
+-	int64_t status = ui->hud.status_unit, u, type = TYPE_NONE;
+-	int32_t mx, my, f;
++	int64_t status = ui->hud.status_unit, type = TYPE_NONE;
++	int32_t f;
+ 	uint8_t cmd[10];
+ 	int k, ok = 0;
+-	if (over_console(ui, e->x, e->y)) return;
+ 	if (p->mirror[0] == 0 || kp_unit_get_owner(g, p->mirror[0]) != g->local_player) return; /* 0x4720f0 */
+ 	if (status == 0 || g->w->replay || kp_unit_get_owner(g, status) != g->local_player) return;
+ 	for (k = 0; k < SLOTS; k++) ok |= ui->hud.selection[k] != 0 && takes_right_click(g, ui->hud.selection[k]);
+ 	if (!ok) return;
+-	mx = e->x + (int16_t)p->screen_x;
+-	my = e->y + (int16_t)p->screen_y;
+-	u = pick_unit(ui, mx, my);
+ 	if (ui->hud.selection_count == 1 && u == status
+ 		&& !((kp_unit_get_status(g, u) & STATUS_GROUNDED_BUILDING) && kp_rally_producer(kp_unit_get_type(g, u)))) {
+ 		return;
+@@ -882,6 +890,14 @@ static void right_click(KpUi *ui, KpUiEvent *e)
+ 	if (right_click_feedback(ui, u)) kp_ui_yes_sound(ui, status);
+ }
+
++static void right_click(KpUi *ui, KpUiEvent *e)
++{
++	int32_t x = e->x + in(ui)->screen_x, y = e->y + in(ui)->screen_y;
++	if (!over_console(ui, e->x, e->y)) right_click_at(ui, x, y, pick_unit(ui, x, y));
++}
++
++#include "kp_ui_touch_map.h"
++
+ /* --- the targeting and the placement --- */
+
+ static void restore_input_after_click(KpUi *ui);
+@@ -1160,6 +1176,16 @@ static void placement_left(KpUi *ui, KpUiEvent *e)
+ }
+
+ /* CancelPlacementRightClick 0x448760: EndPlacement 0x47d300(0, 0, 1). */
++void kp_ui_touch_build_confirm(KpUi *ui)
++{
++	KpUiEvent e = {0};
++	if (kp_scalar(ui->game, KP_PLACEMENT_ACTIVE) != 1 || !ui->placement.touch_pinned) return;
++	kp_ui_placement_update(ui);
++	if (ui->placement.error != 0) return;
++	kp_ui_set_over_console(ui, 0);
++	placement_left(ui, &e);
++}
++
+ static void placement_right(KpUi *ui, KpUiEvent *e)
+ {
+ 	(void)e;
+diff --git a/native/kp_core/src/ui/kp_ui_placebox.c b/native/kp_core/src/ui/kp_ui_placebox.c
+index 2d24d0c..a8146d0 100644
+--- a/native/kp_core/src/ui/kp_ui_placebox.c
++++ b/native/kp_core/src/ui/kp_ui_placebox.c
+@@ -43,6 +43,7 @@ void kp_ui_placement_free(KpUi *ui)
+ 	free_bitmap(&ui->placement, 0);
+ 	free_bitmap(&ui->placement, 1);
+ 	ui->placement.anchored = 0;
++	ui->placement.touch_pinned = 0;
+ }
+
+ /* DrawPlacementGhostImage 0x47cd80: frame 0 at its own offsets in the colours of the status unit's sprite's player
+@@ -149,6 +150,15 @@ int kp_ui_placement_tile(const KpUi *ui, int32_t *x, int32_t *y, int64_t *tx, in
+ {
+ 	const KpUiInput *p = &ui->input;
+ 	if ((uint16_t)*x >= ui->view_w || (uint16_t)*y >= ui->view_h) return 0;
++	if (ui->map_zoom > 0) {
++		int32_t mx = *x + p->screen_x, my = *y + p->screen_y;
++		if (mx < 0 || my < 0 || mx >= ui->game->map_w_px || my >= ui->game->map_h_px) return 0;
++		*tx = mx / CELL;
++		*ty = my / CELL;
++		*x = (int32_t)*tx * CELL - p->screen_x;
++		*y = (int32_t)*ty * CELL - p->screen_y;
++		return 1;
++	}
+ 	*tx = (*x >> 5) + (p->screen_x >> 5);
+ 	*ty = (*y >> 5) + (p->screen_y >> 5);
+ 	*x = (int32_t)*tx * CELL - p->screen_x;
+@@ -224,8 +234,14 @@ void kp_ui_placement_update(KpUi *ui)
+ 	/* a point the layout put on a panel is in that dialog's coordinates, not the view's (the layout's view is larger
+ 	 * than the original's, so it would fall inside it): the preview stays where the pointer left it (phase 10: a touch
+ 	 * on the panel's cancel button must not carry it along); a host without a layout keeps the original's preview */
+-	if (pl->positioned && kp_ui_on_panel(ui)) return;
+-	if (!kp_ui_placement_tile(ui, &x, &y, &tx, &ty)) { /* the layers hide, every cell drawn again later */
++	if (pl->touch_pinned) {
++		tx = pl->tile_x;
++		ty = pl->tile_y;
++		x = (int32_t)tx * CELL - p->screen_x;
++		y = (int32_t)ty * CELL - p->screen_y;
++	} else if (ui->touch_placement || (pl->positioned && kp_ui_on_panel(ui))) {
++		return;
++	} else if (!kp_ui_placement_tile(ui, &x, &y, &tx, &ty)) { /* the layers hide, every cell drawn again later */
+ 		int k;
+ 		for (k = 0; k < 2; k++) {
+ 			memset(pl->drawn[k], UNDRAWN, sizeof pl->drawn[k]);
+@@ -244,3 +260,14 @@ void kp_ui_placement_update(KpUi *ui)
+ 			y - (int16_t)KP_DAT(g, units, addon_position, type * 2 + 1));
+ 	}
+ }
++
++void kp_ui_touch_build_preview(KpUi *ui, int32_t x, int32_t y)
++{
++	KpUiPlacement *pl = &ui->placement;
++	int64_t tx, ty;
++	if (!kp_ui_placement_tile(ui, &x, &y, &tx, &ty)) return;
++	pl->tile_x = tx;
++	pl->tile_y = ty;
++	pl->touch_pinned = 1;
++	kp_ui_placement_update(ui);
++}
+diff --git a/native/kp_core/src/ui/kp_ui_touch_map.h b/native/kp_core/src/ui/kp_ui_touch_map.h
+new file mode 100644
+index 0000000..690f44c
+--- /dev/null
++++ b/native/kp_core/src/ui/kp_ui_touch_map.h
+@@ -0,0 +1,123 @@
++/* Touch uses the native selection and smart-order commands with a larger hit area. */
++int kp_ui_map_touch_hit(KpUi *ui, int32_t x, int32_t y, int32_t margin)
++{
++	KpGame *g = game(ui);
++	int64_t unit, *found;
++	int count, best = margin * margin + 1;
++	x += in(ui)->screen_x;
++	y += in(ui)->screen_y;
++	unit = pick_unit(ui, x, y);
++	if (unit) return kp_ui_unit_ref(g, unit);
++	found = kp_query_rect(g, x - margin - PICK_REACH, y - margin - PICK_REACH,
++		x + margin + PICK_REACH + g->spatial.max_w, y + margin + PICK_REACH + g->spatial.max_h, &count);
++	for (int i = 0; i < count; i++) {
++		int32_t l, t, r, b, dx, dy, distance;
++		int64_t u = found[i];
++		if (unit_flags(g, u) & DAT_SUBUNIT) u = kp_unit_get_subunit(g, u);
++		if (!u || !visible(g, u, 1) || unselectable(kp_unit_get_type(g, u)) ||
++			!sprite_bounds(g->w, kp_unit_sprite(g, u), &l, &t, &r, &b)) continue;
++		dx = x < l ? l - x : x >= r ? x - r + 1 : 0;
++		dy = y < t ? t - y : y >= b ? y - b + 1 : 0;
++		distance = dx * dx + dy * dy;
++		if (distance < best) {
++			best = distance;
++			unit = u;
++		}
++	}
++	kp_query_release(g, found);
++	return unit ? kp_ui_unit_ref(g, unit) : 0;
++}
++
++void kp_ui_map_touch_remember(KpUi *ui)
++{
++	KpGame *g = game(ui);
++	for (int i = 0; i < SLOTS; i++) {
++		int64_t u = g->local_selection[i];
++		in(ui)->touch_prior[i] = u ? kp_ui_unit_ref(g, u) : 0;
++	}
++}
++
++void kp_ui_map_touch_select(KpUi *ui, int subject)
++{
++	int64_t unit = kp_unit_from_ref(game(ui), subject);
++	select_locally(ui, &unit, unit != 0, unit != 0, 1);
++	if (unit) flash_rally(ui, unit);
++}
++
++static int touch_group_member(KpGame *g, int64_t u)
++{
++	return u && !g->w->replay && kp_unit_get_owner(g, u) == g->local_player && multi_selectable(g, u);
++}
++
++static void touch_select_type(KpUi *ui, int64_t leader)
++{
++	KpGame *g = game(ui);
++	KpUiInput *p = in(ui);
++	int64_t result[SLOTS] = {leader}, *found;
++	int scores[SLOTS] = {0}, count, n = 1;
++	int32_t s = kp_unit_sprite(g, leader);
++	int lx = (int)(g->w->spr.x[s] / TILE), ly = (int)(g->w->spr.y[s] / TILE);
++	int radius = (ui->view_w + TILE - 1) / TILE;
++	radius = (radius > 14 ? radius : 14) - 1;
++	found = kp_query_overlap(g, p->screen_x, p->screen_y, p->screen_x + ui->view_w,
++		p->screen_y + ui->view_h, &count);
++	for (int i = 0; i < count; i++) {
++		int dx, dy, ring, step, score, at;
++		int64_t u = found[i], eligible[2];
++		if (u == leader || !touch_group_member(g, u) || kp_unit_get_type(g, u) != kp_unit_get_type(g, leader)) continue;
++		if (filter_selectable(ui, &u, 1, eligible, leader) != 2) continue;
++		s = kp_unit_sprite(g, u);
++		dx = (int)(g->w->spr.x[s] / TILE) - lx;
++		dy = (int)(g->w->spr.y[s] / TILE) - ly;
++		ring = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
++		if (ring > radius) continue;
++		step = dy == -ring ? dx + ring : dx == ring ? 3 * ring + dy :
++			dy == ring ? 5 * ring - dx : 7 * ring - dy;
++		score = ring * (8 * radius + 1) + step;
++		at = n;
++		while (at > 1 && scores[at - 1] > score) at--;
++		if (at >= SLOTS) continue;
++		if (n < SLOTS) n++;
++		for (int j = n - 1; j > at; j--) {
++			scores[j] = scores[j - 1];
++			result[j] = result[j - 1];
++		}
++		scores[at] = score;
++		result[at] = u;
++	}
++	kp_query_release(g, found);
++	select_locally(ui, result, n, 1, 1);
++}
++
++void kp_ui_map_touch_double(KpUi *ui, int32_t x, int32_t y, int subject)
++{
++	KpGame *g = game(ui);
++	int64_t u = kp_unit_from_ref(g, subject), party[SLOTS];
++	int n = 0, selected = 0, transport = 0;
++	if (!u || !visible(g, u, 1)) return;
++	for (int i = 0; i < SLOTS; i++) {
++		int64_t member = kp_unit_from_ref(g, in(ui)->touch_prior[i]);
++		if (!member || !visible(g, member, 0)) continue;
++		party[n++] = member;
++		selected |= member == u;
++		if (member != u && kp_unit_get_owner(g, member) == g->local_player && kp_can_load(g, member, u)) transport = 1;
++	}
++	if (touch_group_member(g, u) && !transport) {
++		if (selected) {
++			touch_select_type(ui, u);
++		} else {
++			int kept = 0;
++			for (int i = 0; i < n; i++) {
++				if (touch_group_member(g, party[i])) party[kept++] = party[i];
++			}
++			if (kept < SLOTS) party[kept++] = u;
++			select_locally(ui, party, kept, 1, 1);
++		}
++	} else if (n && kp_unit_get_owner(g, party[0]) == g->local_player) {
++		select_locally(ui, party, n, 0, 1);
++		kp_ui_hud_frame(ui);
++		right_click_at(ui, x + in(ui)->screen_x, y + in(ui)->screen_y, u);
++	} else {
++		kp_ui_map_touch_select(ui, subject);
++	}
++}
+diff --git a/native/kp_gfx/kp_gfx.h b/native/kp_gfx/kp_gfx.h
+index cd4d93f..0e8645a 100644
+--- a/native/kp_gfx/kp_gfx.h
++++ b/native/kp_gfx/kp_gfx.h
+@@ -159,6 +159,7 @@ typedef struct {
+ 	int mode;                 /* KP_SCALE_INTEGER or KP_SCALE_SHARP (resolved) */
+ 	double scale;
+ 	int32_t world_w, world_h; /* the logical screen */
++	double map_zoom;           /* the map projection only, zero means 1:1 */
+ 	int64_t cam_x, cam_y;     /* the view's top-left map pixel */
+ 	double interp;            /* the world images' interpolation between the last two ticks */
+ 	const KpPlan *plan;       /* the uploaded image data's composition plan and slots in use (NULL: no images) */
+diff --git a/native/kp_gfx/kp_gfx_passes.c b/native/kp_gfx/kp_gfx_passes.c
+index fe0d64e..38dbdc8 100644
+--- a/native/kp_gfx/kp_gfx_passes.c
++++ b/native/kp_gfx/kp_gfx_passes.c
+@@ -757,9 +757,11 @@ static void window(KpGfx *g, int prog, int32_t lo, int32_t hi, int32_t layer, in
+ }
+
+ /* The fog's constants of a pass: the map pixel of the view's top-left, the view's height, the level map's blocks. */
+-static void fog_uniforms(KpGfx *g, int prog, int32_t world_h)
++static float map_scale(const KpGfxFrame *f) { return f->map_zoom > 0 ? (float)f->map_zoom : 1; }
++
++static void fog_uniforms(KpGfx *g, int prog, int32_t world_h, float zoom)
+ {
+-	kp_gb_uniform(g->b, prog, KP_U_FOG, g->fog_map[0], g->fog_map[1], (float)world_h, 0);
++	kp_gb_uniform(g->b, prog, KP_U_FOG, g->fog_map[0], g->fog_map[1], (float)world_h, zoom);
+ 	kp_gb_uniform(g->b, prog, KP_U_FOG_ORIGIN, g->fog_origin[0], g->fog_origin[1], g->fog_origin[2], g->fog_origin[3]);
+ }
+
+@@ -825,14 +827,14 @@ static const KpPlan *frame_plan(const KpGfxFrame *f)
+ static void draw_images(KpGfx *g, const KpGfxFrame *f)
+ {
+ 	const KpPlan *plan = frame_plan(f);
+-	float view[4];
++	float view[4], zoom = map_scale(f);
+ 	int32_t lo = 0, k;
+ 	int progs[3] = { KP_PROG_IMAGES, KP_PROG_DEST, KP_PROG_DISTORT }, p;
+ 	/* the world point at the target's bottom-left: the view's top-left map pixel in world coordinates, less the height */
+ 	view[0] = (float)f->cam_x;
+-	view[1] = (float)(KP_WORLD_TOP - f->cam_y - f->world_h);
+-	view[2] = (float)f->world_w;
+-	view[3] = (float)f->world_h;
++	view[1] = (float)(KP_WORLD_TOP - f->cam_y) - (float)f->world_h / zoom;
++	view[2] = (float)f->world_w / zoom;
++	view[3] = (float)f->world_h / zoom;
+ 	for (p = 0; p < 3; p++) {
+ 		kp_gb_uniform(g->b, progs[p], KP_U_VIEW, view[0], view[1], view[2], view[3]);
+ 		kp_gb_uniform(g->b, progs[p], KP_U_INTERP, (float)f->interp, 0, 0, 0);
+@@ -850,13 +852,13 @@ static void draw_images(KpGfx *g, const KpGfxFrame *f)
+ }
+
+ /* The fog of war over the composed index target: a copy is the pass's source, the pass writes every texel back. */
+-static void draw_fog(KpGfx *g)
++static void draw_fog(KpGfx *g, float zoom)
+ {
+ 	static const KpGfxBinding FOG[3] = { { KP_S_DEST, KP_SAMPLE_TARGET + KP_TARGET_DEST },
+ 		{ KP_S_FOG_LEVELS, KP_TEX_FOG_LEVELS }, { KP_S_FOG_DARK, KP_TEX_FOG_DARK } };
+ 	kp_gb_copy(g->b, KP_TARGET_INDEX, KP_TARGET_DEST);
+ 	kp_gb_bind(g->b, KP_TARGET_INDEX, 0, 0, g->world_w, g->world_h);
+-	fog_uniforms(g, KP_PROG_FOG, g->world_h);
++	fog_uniforms(g, KP_PROG_FOG, g->world_h, zoom);
+ 	kp_gb_draw(g->b, KP_PROG_FOG, FULLSCREEN, FOG, 3, KP_DEPTH_OFF, 0);
+ }
+
+@@ -938,7 +940,7 @@ static void draw_hd_world(KpGfx *g, const KpGfxFrame *f)
+ 	static const KpGfxBinding FOG[1] = { { KP_S_FOG_LEVELS, KP_TEX_FOG_LEVELS } };
+ 	static const int FAMILIES[3] = { KP_FAMILY_OVERWRITE, KP_FAMILY_DEST, KP_FAMILY_DISTORT };
+ 	const KpPlan *plan = frame_plan(f);
+-	float s = world_scale(g), sd = g->sd_scale > 0 ? 1.0f : 0.0f;
++	float s = world_scale(g), sd = g->sd_scale > 0 ? 1.0f : 0.0f, zoom = map_scale(f);
+ 	int dark = g->sd_scale > 0 && g->fog && !g->fog_smooth, ground = g->sd_scale > 0 ? g->terrain : g->hd_terrain, k;
+ 	int32_t tw, th;
+ 	hd_target_size(g, f, 1, &tw, &th);
+@@ -947,7 +949,7 @@ static void draw_hd_world(KpGfx *g, const KpGfxFrame *f)
+ 	if (ground) {
+ 		/* without the HD terrain (the original's art) its slots a row, rows a layer and tile size are not read: kept
+ 		 * nonzero */
+-		kp_gb_uniform(g->b, KP_PROG_HD_TERRAIN, KP_U_TERRAIN, (float)f->cam_x, (float)f->cam_y, (float)f->world_h, 0);
++		kp_gb_uniform(g->b, KP_PROG_HD_TERRAIN, KP_U_TERRAIN, (float)f->cam_x, (float)f->cam_y, (float)f->world_h, zoom);
+ 		kp_gb_uniform(g->b, KP_PROG_HD_TERRAIN, KP_U_HD_ATLAS, (float)(g->hd_columns > 0 ? g->hd_columns : 1),
+ 			(float)(g->hd_rows > 0 ? g->hd_rows : 1), 0, 0);
+ 		kp_gb_uniform(g->b, KP_PROG_HD_TERRAIN, KP_U_TERRAIN_SIZE, (float)g->map_w, (float)g->map_h,
+@@ -957,16 +959,16 @@ static void draw_hd_world(KpGfx *g, const KpGfxFrame *f)
+ 			(float)g->hd_normal_frames[1]);
+ 		kp_gb_uniform(g->b, KP_PROG_HD_TERRAIN, KP_U_ART, sd, (float)g->sheet_columns, dark ? 1.0f : 0.0f,
+ 			(float)g->edge_base);
+-		fog_uniforms(g, KP_PROG_HD_TERRAIN, f->world_h);
++		fog_uniforms(g, KP_PROG_HD_TERRAIN, f->world_h, zoom);
+ 		kp_gb_draw(g->b, KP_PROG_HD_TERRAIN, FULLSCREEN, TERRAIN, 11, KP_DEPTH_OFF, 0);
+ 	}
+ 	if (g->world) {
+-		kp_gb_uniform(g->b, KP_PROG_HD_IMAGES, KP_U_VIEW, (float)f->cam_x, (float)(KP_WORLD_TOP - f->cam_y - f->world_h),
+-			(float)f->world_w, (float)f->world_h);
++		kp_gb_uniform(g->b, KP_PROG_HD_IMAGES, KP_U_VIEW, (float)f->cam_x, (float)(KP_WORLD_TOP - f->cam_y) - (float)f->world_h / zoom,
++			(float)f->world_w / zoom, (float)f->world_h / zoom);
+ 		kp_gb_uniform(g->b, KP_PROG_HD_IMAGES, KP_U_INTERP, (float)f->interp, 0, 0, 0);
+ 		kp_gb_uniform(g->b, KP_PROG_HD_IMAGES, KP_U_ART, sd, 0, dark ? 1.0f : 0.0f, 0);
+ 		hd_light_uniform(g, f);
+-		fog_uniforms(g, KP_PROG_HD_IMAGES, f->world_h);
++		fog_uniforms(g, KP_PROG_HD_IMAGES, f->world_h, zoom);
+ 		kp_gb_blend_premultiplied(g->b);
+ 		for (k = 0; k < 3; k++) {
+ 			/* window.w: 0 the overwriting family (virtual frames), 2 every layer of the others */
+@@ -978,7 +980,7 @@ static void draw_hd_world(KpGfx *g, const KpGfxFrame *f)
+ 		kp_gb_blend(g->b, 0);
+ 	}
+ 	if (g->fog && !dark) {
+-		fog_uniforms(g, KP_PROG_HD_FOG, f->world_h);
++		fog_uniforms(g, KP_PROG_HD_FOG, f->world_h, zoom);
+ 		kp_gb_uniform(g->b, KP_PROG_HD_FOG, KP_U_HD, s, 0, 0, 0);
+ 		kp_gb_blend_premultiplied(g->b);
+ 		kp_gb_draw(g->b, KP_PROG_HD_FOG, FULLSCREEN, FOG, 1, KP_DEPTH_OFF, 0);
+@@ -1084,11 +1086,11 @@ void kp_gfx_frame(KpGfx *g, const KpGfxFrame *f)
+ 	if (g->terrain) {
+ 		kp_gb_uniform(g->b, KP_PROG_TERRAIN, KP_U_TERRAIN, (float)f->cam_x, (float)f->cam_y, (float)f->world_h,
+ 			(float)g->sheet_columns);
+-		kp_gb_uniform(g->b, KP_PROG_TERRAIN, KP_U_TERRAIN_SIZE, (float)g->map_w, (float)g->map_h, (float)g->edge_base, 0);
++		kp_gb_uniform(g->b, KP_PROG_TERRAIN, KP_U_TERRAIN_SIZE, (float)g->map_w, (float)g->map_h, (float)g->edge_base, map_scale(f));
+ 		kp_gb_draw(g->b, KP_PROG_TERRAIN, FULLSCREEN, TERRAIN, 2, KP_DEPTH_OFF, 0);
+ 	}
+ 	if (g->world) draw_images(g, f);
+-	if (g->fog) draw_fog(g);
++	if (g->fog) draw_fog(g, map_scale(f));
+ 	if (canvas) draw_canvas(g);
+ 	/* 2. and 3. the palette pass and the scaling */
+ 	kp_gb_uniform(g->b, KP_PROG_PALETTE, KP_U_SOURCE_SIZE, (float)f->world_w, (float)f->world_h, (float)f->scale,
+diff --git a/native/kp_gfx/kp_gfx_shaders.c b/native/kp_gfx/kp_gfx_shaders.c
+index f518cc6..c625987 100644
+--- a/native/kp_gfx/kp_gfx_shaders.c
++++ b/native/kp_gfx/kp_gfx_shaders.c
+@@ -38,8 +38,8 @@ const char KP_GFX_TERRAIN_FS[] =
+ 	"const int TILE = " S(KP_WORLD_TILE) ";\n"
+ 	"void main()\n"
+ 	"{\n"
+-	"    ivec2 t = ivec2(gl_FragCoord.xy);\n"
+-	"    ivec2 m = ivec2(int(terrain.x) + t.x, int(terrain.y) + int(terrain.z) - 1 - t.y);\n"
++	"    vec2 p0 = vec2(gl_FragCoord.x, terrain.z - gl_FragCoord.y) / terrain_size.w;\n"
++	"    ivec2 m = ivec2(terrain.xy) + ivec2(floor(p0));\n"
+ 	"    ivec2 cell = m / TILE;\n"
+ 	"    if (m.x < 0 || m.y < 0 || cell.x >= int(terrain_size.x) || cell.y >= int(terrain_size.y)) discard;\n"
+ 	"    uvec2 c = texelFetch(terrain_map, cell, 0).rg;\n"
+@@ -325,8 +325,8 @@ const char KP_GFX_DISTORT_FS[] =
+ 	"// the map pixel of a fragment of a target of the logical screen times s\n" \
+ 	"ivec2 fog_map(float s)\n" \
+ 	"{\n" \
+-	"    ivec2 texel = ivec2(floor(gl_FragCoord.xy / s));\n" \
+-	"    return ivec2(int(fog.x) + texel.x, int(fog.y) + int(fog.z) - 1 - texel.y);\n" \
++	"    vec2 p = vec2(gl_FragCoord.x, fog.z * s - gl_FragCoord.y) / (s * fog.w);\n" \
++	"    return ivec2(fog.xy) + ivec2(floor(p));\n" \
+ 	"}\n"
+
+ /* The fog of war over the composed view in index space: each texel's index through its level's dark row. */
+@@ -593,7 +593,7 @@ const char KP_GFX_HD_TERRAIN_FS[] =
+ 	"void main()\n"
+ 	"{\n"
+ 	"    float s = terrain_size.w;\n"
+-	"    vec2 logical = vec2(gl_FragCoord.x / s, terrain.z - gl_FragCoord.y / s); // from the top\n"
++	"    vec2 logical = vec2(gl_FragCoord.x / s, terrain.z - gl_FragCoord.y / s) / terrain.w;\n"
+ 	"    vec2 m = terrain.xy + logical;\n"
+ 	"    if (m.x < 0.0 || m.y < 0.0 || m.x >= terrain_size.x * TILE_F || m.y >= terrain_size.y * TILE_F) {\n"
+ 	"        out_fragColor = vec4(0.0, 0.0, 0.0, 1.0);\n"

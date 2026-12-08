@@ -217,6 +217,17 @@ body:has(#canvas:not([hidden])) {
 }
 .game-positive:active:not(:disabled) { filter: brightness(1.15); }
 
+.game-build-actions {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 10px;
+  pointer-events: auto;
+}
+.game-build-actions button { min-width: clamp(88px, 24vmin, 148px); }
+.game-build-actions button:disabled { opacity: .55; }
+
 .game-mission {
   display: flex;
   flex-direction: column;
