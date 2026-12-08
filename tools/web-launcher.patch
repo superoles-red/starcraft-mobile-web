@@ -1,5 +1,5 @@
 diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
-index fb91da5..a09b03a 100644
+index fb91da5..91256ec 100644
 --- a/native/kp_app/kp_flow.c
 +++ b/native/kp_app/kp_flow.c
 @@ -27,6 +27,9 @@
@@ -12,7 +12,7 @@ index fb91da5..a09b03a 100644
  
  #define RESULT_DEFEAT 2 /* KP_EVENT_GAME_RESULT's */
  #define RESULT_VICTORY 3
-@@ -115,6 +118,61 @@ static const char *current_name(const KpFlow *f)
+@@ -115,6 +118,89 @@ static const char *current_name(const KpFlow *f)
  	return e ? e->name : "?";
  }
  
@@ -32,6 +32,34 @@ index fb91da5..a09b03a 100644
 +	const l = Module.kpLauncher;
 +	return l && (!key || l[UTF8ToString(key)]) ? 1 : 0;
 +})
++
++EM_JS(int, launcher_known, (const char *key), {
++	const name = UTF8ToString(key);
++	const l = Module.kpLauncher;
++	return (l.unlocked || []).includes(name) || (l.completed || []).includes(name) ? 1 : 0;
++})
++
++EM_JS(int, launcher_shuffle, (void), { return Math.random() * 0x100000000 | 0; })
++
++/* Keep the game's own episode rows, labels, cinematics and branching. Browser progress uses directory
++ * names, so resolve it against the loaded campaign tables, without creating a login or editing a character. */
++static void launcher_history(KpFlow *f)
++{
++	const KpCampaign *c = &f->data->campaign;
++	int i, j;
++	for (i = 0; i < c->table_count; i++) {
++		const KpCampaignTable *t = &c->tables[i];
++		int first = 1;
++		if (t->race < 0 || t->race > 2) continue;
++		for (j = 0; j < t->count; j++) {
++			const KpCampaignRow *r = t->rows + j;
++			char key[64];
++			if (!r->mission || r->cinematic || !kp_campaign_mission_name(c, r->mission, key, sizeof key)) continue;
++			if (first || launcher_known(key)) f->ui->episode_progress[(t->expansion ? 3 : 0) + t->race] = r->mission;
++			if (!strstr(key, "/tutorial")) first = 0;
++		}
++	}
++}
 +
 +EM_JS(void, launcher_mark, (const char *name, int requested), {
 +	const l = Module.kpLauncher;
@@ -74,7 +102,7 @@ index fb91da5..a09b03a 100644
  static void stop(KpFlow *f, const char *what)
  {
  	say(f, "play %s: stopped: %s", current_name(f), what);
-@@ -125,6 +183,12 @@ static void pref_path(const KpFlow *f, const char *file, char *out, size_t size)
+@@ -125,6 +211,12 @@ static void pref_path(const KpFlow *f, const char *file, char *out, size_t size)
  /* The file of the logged-in ID's save name (the original's save\<ID>\<name>). */
  static void save_file(const KpFlow *f, const char *name, char *out, size_t size)
  {
@@ -87,7 +115,39 @@ index fb91da5..a09b03a 100644
  	kp_save_file_name(kp_profile_save_owner(f->profile), name, out, size);
  }
  
-@@ -2242,6 +2306,12 @@ static int start_hud(KpFlow *f, int from_save, char *err, size_t err_size)
+@@ -848,6 +940,12 @@ static int file_there(const char *path)
+ static int map_roots(const KpFlow *f, char roots[CUSTOM_BASES][ENTRY_PATH])
+ {
+ 	int n = 0, k;
++#ifdef __EMSCRIPTEN__
++	if (f->launcher) {
++		snprintf(roots[0], ENTRY_PATH, "/data/maps");
++		return 1;
++	}
++#endif
+ 	pref_path(f, MAP_DIR, roots[n++], ENTRY_PATH);
+ 	for (k = 0; f->flags && k < f->flags->res_dir_count && n < CUSTOM_BASES; k++) {
+ 		char **folders;
+@@ -1297,7 +1395,7 @@ static int list_entries(void *host, KpUi *ui)
+ 		(void)make_dir(root);
+ 	}
+ 	nb = entry_bases(f, m, bases);
+-	if (custom && m->map_dir[0] == 0) nf = add_listed(folders, nf, CUSTOM_REPLAYS, 0);
++	if (custom && !ui->single_slot && m->map_dir[0] == 0) nf = add_listed(folders, nf, CUSTOM_REPLAYS, 0);
+ 	for (b = 0; b < nb; b++) {
+ 		lists[nl] = kp_list_folders(bases[b], &counts[nl]);
+ 		for (k = 0; k < counts[nl]; k++) nf = add_listed(folders, nf, lists[nl][k], b);
+@@ -1327,6 +1425,9 @@ static int list_entries(void *host, KpUi *ui)
+ 	for (k = 0; k < nn && m->entry_count < KP_UI_MAP_ENTRIES; k++) {
+ 		KpUiMapEntry *e = &m->entries[m->entry_count];
+ 		if (!listable(files[k].name, sizeof e->file)) continue;
++		/* Compatibility aliases for older single-slot saves remain resolvable, but are not extra maps. */
++		if (custom && ui->single_slot && (kp_compare_nocase(files[k].name, "launcher.scm") == 0
++			|| kp_compare_nocase(files[k].name, "launcher.scx") == 0)) continue;
+ 		memset(e, 0, sizeof *e);
+ 		snprintf(e->file, sizeof e->file, "%s", files[k].name);
+ 		f->entry_base[m->entry_count] = files[k].base;
+@@ -2242,6 +2343,12 @@ static int start_hud(KpFlow *f, int from_save, char *err, size_t err_size)
  	/* the game's palette from its console's first frame (a glue screen's stays until then) */
  	if (f->has_screen_palette) f->host.palette(f->host.ctx, kp_palette_rgb(&f->screen_palette));
  	f->game_started_at = now(f);
@@ -100,7 +160,7 @@ index fb91da5..a09b03a 100644
  	return f->seats.count ? seat_consoles(f, from_save, err, err_size) : 0;
  }
  
-@@ -2553,6 +2623,9 @@ static int build_scene(KpFlow *f, char *err, size_t err_size)
+@@ -2553,6 +2660,9 @@ static int build_scene(KpFlow *f, char *err, size_t err_size)
  			snprintf(err, err_size, "the ready room: %s", f->ui->error);
  			return -1;
  		}
@@ -110,7 +170,7 @@ index fb91da5..a09b03a 100644
  	} else if (start_hud(f, 0, err, err_size) != 0) {
  		return -1;
  	}
-@@ -2607,6 +2680,9 @@ static void mission_wait(KpFlow *f)
+@@ -2607,6 +2717,9 @@ static void mission_wait(KpFlow *f)
  	int ready = f->host.mission_files(f->host.ctx, &f->data->missions[f->current], err, sizeof err);
  	if (ready == 0 || start_current(f, ready, err, sizeof err) == 0) return;
  	say(f, "play %s: %s", f->data->missions[f->current].name, err);
@@ -120,7 +180,7 @@ index fb91da5..a09b03a 100644
  	if (f->glue_on) kp_glue_menus(&f->glue, KP_GLUE_MAIN);
  	else f->host.quit(f->host.ctx);
  }
-@@ -2647,8 +2723,8 @@ static int save_game_to(KpFlow *f, const char *path, int campaign, const char *f
+@@ -2647,8 +2760,8 @@ static int save_game_to(KpFlow *f, const char *path, int campaign, const char *f
  	}
  	k = kp_write_file_atomic(path, bytes, size, &err);
  	free(bytes);
@@ -131,7 +191,7 @@ index fb91da5..a09b03a 100644
  	return k;
  }
  
-@@ -2659,6 +2735,27 @@ static int save_game(KpFlow *f, const char *file, char *why, size_t why_size)
+@@ -2659,6 +2772,27 @@ static int save_game(KpFlow *f, const char *file, char *why, size_t why_size)
  	return save_game_to(f, path, 1, NULL, NULL, 0, why, why_size);
  }
  
@@ -159,7 +219,7 @@ index fb91da5..a09b03a 100644
  /* Whether the game in play is a network game still in Storm's game: its saves are the network's (kp_netsave.h). */
  static int net_saves(const KpFlow *f) { return f->net_game && !f->net_left && f->netplay && f->netplay->game_on; }
  
-@@ -3095,7 +3192,7 @@ int kp_flow_play_map(KpFlow *f, const char *path, const char *template_name, cha
+@@ -3095,7 +3229,7 @@ int kp_flow_play_map(KpFlow *f, const char *path, const char *template_name, cha
  	const char *file = last_part(path);
  	const KpTemplate *t = NULL;
  	int64_t races[KP_CUSTOM_RACES];
@@ -168,7 +228,7 @@ index fb91da5..a09b03a 100644
  	for (k = 0; k < f->data->templates.count && t == NULL; k++) {
  		if (kp_compare_nocase(f->data->templates.list[k].name, name) == 0) t = &f->data->templates.list[k];
  	}
-@@ -3107,7 +3204,14 @@ int kp_flow_play_map(KpFlow *f, const char *path, const char *template_name, cha
+@@ -3107,7 +3241,14 @@ int kp_flow_play_map(KpFlow *f, const char *path, const char *template_name, cha
  	 * computer in each other slot, all Random; another template's slots as the map has them */
  	melee = t->record[KP_TEMPLATE_VICTORY] == KP_VICTORY_MELEE;
  	for (k = 0; k < KP_CUSTOM_RACES; k++) races[k] = melee ? KP_RACE_RANDOM : KP_RACE_NONE;
@@ -184,7 +244,7 @@ index fb91da5..a09b03a 100644
  		return -1;
  	}
  	say(f, "custom %s: %s at once", file, t->name);
-@@ -3249,6 +3353,9 @@ static void save_requests(KpFlow *f)
+@@ -3249,6 +3390,9 @@ static void save_requests(KpFlow *f)
  			/* another mission's save: its game */
  			if (start_saved_game(f, name, 1, why2, sizeof why2) == 0) continue;
  			say(f, "load failed: %s", why);
@@ -194,7 +254,7 @@ index fb91da5..a09b03a 100644
  			if (f->playing && f->hud_on) kp_ui_load_failed(f->ui); /* the player is told (check_save let it through) */
  			if (!f->playing) { /* the game went with the other mission's failed start: its campaign's menu */
  				say(f, "load: %s", why2);
-@@ -3257,6 +3364,12 @@ static void save_requests(KpFlow *f)
+@@ -3257,6 +3401,12 @@ static void save_requests(KpFlow *f)
  			}
  		} else {
  			say(f, "loaded %s", name);
@@ -207,7 +267,7 @@ index fb91da5..a09b03a 100644
  		}
  	}
  }
-@@ -3348,6 +3461,9 @@ static void leave_game(KpFlow *f)
+@@ -3348,6 +3498,9 @@ static void leave_game(KpFlow *f)
  
  static void leave_glue_game(KpFlow *f, int state)
  {
@@ -217,7 +277,7 @@ index fb91da5..a09b03a 100644
  	leave_game(f);
  	kp_glue_menus(&f->glue, state);
  }
-@@ -3404,6 +3520,9 @@ static void custom_next(KpFlow *f)
+@@ -3404,6 +3557,9 @@ static void custom_next(KpFlow *f)
  
  static void score_next(KpFlow *f)
  {
@@ -227,7 +287,7 @@ index fb91da5..a09b03a 100644
  	if (f->net_game) {
  		/* RunScoreScreen 0x461940 in multiplayer: OK goes back by the provider (SetGlueStateFromProvider 0x457e50),
  		 * any other result (the glue's exit) to the main menu */
-@@ -3546,7 +3665,12 @@ static void game_events(KpFlow *f)
+@@ -3546,7 +3702,12 @@ static void game_events(KpFlow *f)
  			f->pending_save_id = (uint32_t)e.a;
  		}
  		else if (e.kind == KP_EVENT_LOAD_GAME && e.text) snprintf(f->pending_load, sizeof f->pending_load, "%s", e.text);
@@ -241,7 +301,33 @@ index fb91da5..a09b03a 100644
  	}
  }
  
-@@ -3899,6 +4023,9 @@ static void hud_frame(KpFlow *f, int ticks)
+@@ -3752,6 +3913,12 @@ static void glue_frame(KpFlow *f)
+ 		break;
+ 	case KP_GLUE_EXIT:
+ 		say(f, "glue: exit");
++#ifdef __EMSCRIPTEN__
++		if (f->launcher) {
++			launcher_event("library", "", 0, "");
++			break;
++		}
++#endif
+ 		if (!f->exit_to_menu) f->host.quit(f->host.ctx);
+ 		kp_glue_menus(&f->glue, KP_GLUE_MAIN);
+ 		break;
+@@ -3767,6 +3934,12 @@ static void glue_frame(KpFlow *f)
+ 		break;
+ 	case KP_GLUE_LOAD: {
+ 		char why[256] = "no such save";
++#ifdef __EMSCRIPTEN__
++		if (f->launcher) {
++			if (kp_flow_load_saved(f, WEB_SLOT, why, sizeof why) != 0) launcher_end(f, why);
++			break;
++		}
++#endif
+ 		if (ev.save < 0 || ev.save >= f->ui->menus.save_count
+ 			|| kp_flow_load_saved(f, f->ui->menus.saves[ev.save], why, sizeof why) != 0) {
+ 			/* the load screen again, as the original's state stays when LoadSavedGameByName 0x498bd0 fails
+@@ -3899,6 +4072,9 @@ static void hud_frame(KpFlow *f, int ticks)
  	exit = ui->game_exit;
  	if (exit == KP_UI_EXIT_PROGRAM || exit == KP_UI_EXIT_QUIT_MISSION || exit == KP_UI_EXIT_RESTART) {
  		/* the in-game menus' Exit Program, Quit Mission, Restart (no result) */
@@ -251,7 +337,7 @@ index fb91da5..a09b03a 100644
  		kp_ui_end_game(ui);
  		net_game_end(f);
  		save_last_replay(f);
-@@ -4003,6 +4130,9 @@ static void start_over(KpFlow *f);
+@@ -4003,6 +4179,9 @@ static void start_over(KpFlow *f);
  
  void kp_flow_frame(KpFlow *f)
  {
@@ -261,7 +347,7 @@ index fb91da5..a09b03a 100644
  	tell_missing_glyphs(f);
  	if (f->waiting) mission_wait(f);
  	if (f->cine_then.kind != THEN_NONE && !f->host.cine_active(f->host.ctx)) cine_continue(f); /* the cinematics ended */
-@@ -4025,6 +4155,9 @@ void kp_flow_frame(KpFlow *f)
+@@ -4025,6 +4204,9 @@ void kp_flow_frame(KpFlow *f)
  	if (f->playing && f->session && f->session->g) save_requests(f);
  	kp_flow_clamp_camera(f);
  	if (f->playing && f->world) game_frame(f);
@@ -271,7 +357,7 @@ index fb91da5..a09b03a 100644
  	if (!f->hud_on && !kp_flow_glue_active(f)) f->host.canvas(f->host.ctx, NULL);
  	/* colour cycles run on real time; not while a glue screen's palette shows */
  	if (f->has_screen_palette && !kp_flow_glue_active(f)) {
-@@ -4503,11 +4636,32 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
+@@ -4503,11 +4685,44 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
  	/* an older profile's saves' files get their names of now, once: before schema 3 their IDs', before 7 the UTF-8 name's */
  	if (kp_profile_rename_old_saves(f->profile, rename_old_save, f)) f->host.save_profile(f->host.ctx);
  	kp_glue_saves(f->ui, f->profile);
@@ -283,6 +369,18 @@ index fb91da5..a09b03a 100644
 +		f->glue_on = 1;
 +		f->ui->menus.expansion = launcher_option("expansion");
 +		if (launcher_option("resume")) return kp_flow_load_saved(f, WEB_SLOT, err, err_size);
++		if (launcher_option("nativeMenu") && !f->flags->mission[0] && !f->flags->map[0]) {
++			f->ui->slot_available = launcher_option("hasSave") && file_there("/prefs/launcher.kpsave");
++			f->ui->maps_available = launcher_option("hasMaps") != 0;
++			f->ui->map_shuffle = (uint32_t)launcher_shuffle();
++			f->ui->import_file = NULL; /* only the maps mounted by the host */
++			launcher_history(f);
++			f->glue.cinematics = f->host.cine_has(f->host.ctx, KP_APP_CINE_LOGO)
++				|| f->host.cine_has(f->host.ctx, KP_APP_CINE_EXPANSION_INTRO);
++			kp_glue_menus(&f->glue, KP_GLUE_MAIN);
++			launcher_event("menu", "", 0, "");
++			return 0;
++		}
 +	}
 +#endif
  	if (f->flags->mission[0]) {
@@ -379,13 +477,16 @@ index ba75aea..b3d7ddc 100644
  		kp_dev_line("script: %s", m->error);
  		m->code = KP_SCRIPT_EXIT_REFUSED;
 diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
-index f283e98..6c21fc7 100644
+index f283e98..e3d991f 100644
 --- a/native/kp_core/src/ui/kp_ui.h
 +++ b/native/kp_core/src/ui/kp_ui.h
-@@ -1597,6 +1597,7 @@ struct KpUi {
+@@ -1597,6 +1597,10 @@ struct KpUi {
  	uint8_t result_open, result_answered; /* 0x6ca73c, 0x6ca734: a result dialog shown, answered (the answer is
  	                                       * forgotten at a new game's console, kp_ui_hud_create) */
  	uint8_t result_kind;             /* the result it shows (KP_EVENT_GAME_RESULT's a) */
++	uint8_t slot_available, maps_available; /* the single-slot host's resume and local maps */
++	uint32_t episode_progress[6];          /* that host's highest known mapdata index per campaign */
++	uint32_t map_shuffle;                  /* an independent initial map choice, outside the simulation */
 +	uint8_t single_slot;             /* host handles saving and resuming, without the named save dialogs */
  	uint8_t menu_depth;              /* 0x671a81: the in-game menus' nesting */
  	struct {                         /* the in-game message boxes (okcancel.cpp) */
@@ -407,6 +508,113 @@ index 60cfd0e..eb66524 100644
  	if (handler_of(ui) == quit_mission_handler) hide(ui, dialog, ID_OBSERVER);
  	if (handler_of(ui) == options_menu_handler && !ui->menus.multiplayer) hide(ui, dialog, ID_NETWORK);
  	ui->menu_depth++;
+diff --git a/native/kp_core/src/ui/kp_ui_menus.c b/native/kp_core/src/ui/kp_ui_menus.c
+index 98f0e39..a85736f 100644
+--- a/native/kp_core/src/ui/kp_ui_menus.c
++++ b/native/kp_core/src/ui/kp_ui_menus.c
+@@ -651,7 +651,8 @@ static void main_done(KpUi *ui, int32_t r)
+ 	else if (r == R_EXIT) screen_ended(ui, m->state, KP_UI_MENU_EXIT);
+ 	else if (r == R_SINGLE) {
+ 		m->multiplayer = 0;
+-		screen_ended(ui, STATE_LOGIN, KP_UI_MENU_STATE);
++		screen_ended(ui, ui->single_slot ? (m->expansion ? STATE_EXP_CAMPAIGN : STATE_CAMPAIGN) : STATE_LOGIN,
++			KP_UI_MENU_STATE);
+ 	} else if (r == R_MULTI) {
+ 		m->multiplayer = 1;
+ 		screen_ended(ui, STATE_CONNECTION, KP_UI_MENU_STATE);
+@@ -1561,11 +1562,17 @@ static void campaign_done(KpUi *ui, int32_t r)
+ 	/* RunCampaignMenu 0x453f00, RunExpansionCampaignScreen 0x458b00: the jump tables 0x453fb8, 0x458bb8 */
+ 	int next;
+ 	switch (r) {
+-	case 5: next = STATE_LOAD; break;
++	case 5:
++		if (ui->single_slot) {
++			screen_ended(ui, mn(ui)->state, KP_UI_MENU_LOAD_SAVE);
++			return;
++		}
++		next = STATE_LOAD;
++		break;
+ 	case 6: next = STATE_PROTOSS_ROOM; break;
+ 	case 7: next = STATE_TERRAN_ROOM; break;
+ 	case 8: next = STATE_ZERG_ROOM; break;
+-	case 9: next = STATE_LOGIN; break;
++	case 9: next = ui->single_slot ? STATE_MAIN : STATE_LOGIN; break;
+ 	case 10: next = STATE_PLAY_CUSTOM; break;
+ 	case 11: next = STATE_LOAD_REPLAY; break;
+ 	default: next = STATE_MAIN; break;
+@@ -1595,7 +1602,7 @@ static int history_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 				kp_ui_list_set_data(ui, list, s, (uint32_t)k);
+ 			}
+ 			kp_ui_list_redraw(ui, list, 1);
+-			kp_ui_list_select(ui, list, 0);
++			kp_ui_list_select(ui, list, ui->single_slot ? kp_ui_list_count(ui, list) - 1 : 0);
+ 		}
+ 	} else if (e->type == KP_UI_USER && e->code == KP_UI_CLOSE) { /* MissionHistoryPopupClose 0x4604e0 */
+ 		if (ui->result == R_OK && (list = kp_ui_find_control(ui, self, ID_HISTORY_LIST)) >= 0
+@@ -1613,7 +1620,7 @@ static int start_episode(KpUi *ui, int race)
+ 	KpUiProfile *p = player_profile(ui);
+ 	const uint8_t *table;
+ 	int count = 0, k, listed = 0, field = (m->expansion ? 3 : 0) + race;
+-	uint32_t progress = p != NULL ? p->progress[field] : 0;
++	uint32_t progress = ui->single_slot ? ui->episode_progress[field] : p != NULL ? p->progress[field] : 0;
+ 	/* the history's procedures 0x5082dc by the controls' IDs 1..7: Ok, Cancel, the list's index 7 */
+ 	static const KpUiInteract PROCS[7] = { kp_ui_text_button_proc, NULL, kp_ui_text_button_proc, NULL, NULL, NULL,
+ 		kp_ui_list_proc };
+@@ -1624,7 +1631,7 @@ static int start_episode(KpUi *ui, int race)
+ 	for (k = 0; k < count && row16(table + 8 * k, 2) != 0; k++) {
+ 		if (row16(table + 8 * k, 2) <= progress && row16(table + 8 * k, 0) != 0) listed++;
+ 	}
+-	if (listed <= 1) { /* RunMissionHistoryPopup 0x45fef0 without its popup: the first row */
++	if (listed == 0 || (!ui->single_slot && listed == 1)) { /* RunMissionHistoryPopup 0x45fef0 without its popup: the first row */
+ 		m->history_row = 0;
+ 		history_done(ui, R_OK);
+ 		return 1;
+@@ -1697,7 +1704,7 @@ static int campaign_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 			return 1;
+ 		}
+ 		m->episode_result = ui->result;
+-		if (m->hints[race] != 0) {
++		if (!ui->single_slot && m->hints[race] != 0) {
+ 			uint32_t str = m->expansion ? (race == 1 ? NET_PLAY_ZERG : NET_PLAY_PROTOSS)
+ 				: (race == 2 ? NET_PROTOSS_WARNING : NET_ZERG_WARNING);
+ 			ok_cancel_popup(ui, kp_ui_tbl(ui, KP_UI_NETWORK, str), episode_confirmed);
+@@ -1721,6 +1728,14 @@ static int campaign_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 		}
+ 		m->campaign_dialog = self;
+ 		kp_ui_glue_init_dialog(ui, self, procs, 11, THEME_CAMPAIGN);
++		if (ui->single_slot) {
++			int32_t load = kp_ui_find_control(ui, self, 5);
++			int32_t custom = kp_ui_find_control(ui, self, ID_CAMPAIGN_CUSTOM);
++			int32_t replay = kp_ui_find_control(ui, self, ID_CAMPAIGN_REPLAY);
++			if (load >= 0) kp_ui_set_enabled(ui, load, ui->slot_available);
++			if (custom >= 0) kp_ui_set_enabled(ui, custom, ui->maps_available);
++			if (replay >= 0) kp_ui_set_enabled(ui, replay, 0);
++		}
+ 		kp_ui_glue_slide_in(ui, self, SLIDES, 2, 0);
+ 		break;
+ 	}
+@@ -2834,6 +2849,12 @@ static void refresh_list_at(KpUi *ui, const char *select)
+ 	}
+ 	kp_ui_list_redraw(ui, m->map_list, 1);
+ 	if (m->entry_count == 0) return;
++	if (ui->single_slot && !select && first_map >= 0 && m->state == STATE_PLAY_CUSTOM) {
++		/* The original map list and race selectors stay interactive. Pick an initial row independently of game RNG. */
++		int n = kp_ui_list_count(ui, m->map_list);
++		ui->map_shuffle = ui->map_shuffle * 1664525u + 1013904223u;
++		if (n > first_map) chosen = first_map + (int)(ui->map_shuffle % (uint32_t)(n - first_map));
++	}
+ 	if (chosen < 0) chosen = first_map >= 0 ? first_map : 0;
+ 	preview_entry(ui, (int)kp_ui_list_data(ui, m->map_list, chosen));
+ 	kp_ui_list_select(ui, m->map_list, chosen);
+@@ -3224,7 +3245,7 @@ int32_t kp_ui_create_open(KpUi *ui)
+ 	m->replay_choice = -1;
+ 	c->choice = -1;
+ 	c->local_slot = -1;
+-	if (m->state != STATE_PLAY_CUSTOM) {
++	if (ui->single_slot || m->state != STATE_PLAY_CUSTOM) {
+ 		m->map_dir[0] = 0;
+ 	} else if (!c->visited) {
+ 		c->visited = 1;
 diff --git a/native/kp_core/src/ui/kp_ui_saveload.c b/native/kp_core/src/ui/kp_ui_saveload.c
 index ea1795a..c0f9703 100644
 --- a/native/kp_core/src/ui/kp_ui_saveload.c

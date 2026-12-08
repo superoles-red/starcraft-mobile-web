@@ -1,28 +1,30 @@
 import { getLibrary, importLibrary } from './local-library.js';
-import { showLauncher, hideLauncher, setLauncherStatus } from './ui/launcher.js';
 
+const launcher = document.getElementById('launcher');
 const canvas = document.getElementById('canvas');
-const leave = document.getElementById('leave-game');
+const fileInput = document.getElementById('archive');
+const archiveHint = document.getElementById('archive-hint');
+const status = document.getElementById('launcher-status');
+const importProgress = document.getElementById('import-progress');
+const reopen = document.getElementById('reopen');
+const safeAreaProbe = document.getElementById('safe-area');
 const coreName = 'koprulu-core.mpq';
 const packPath = 'generated/repack/';
 const params = new URLSearchParams(location.search);
 const localHost = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 const progressKey = 'starcraft-mobile.launcher';
-const raceNumber = { zerg: 0, terran: 1, protoss: 2 };
-const races = Object.keys(raceNumber);
-const missionPattern = /^koprulu-(exp)?(terran|zerg|protoss)-(\2\d{2}[a-z]?|tutorial|bonus)\.mpq$/;
+const missionPattern = /^(?:exp)?(terran|zerg|protoss)\/(?:\1\d{2}[a-z]?|bonus|tutorial)$/;
+const raceLabels = { terran: 'Терраны', zerg: 'Зерги', protoss: 'Протоссы' };
 let library;
 let registration;
-let busy = false;
-let checking = true;
 let progress;
 try {
   progress = JSON.parse(localStorage.getItem(progressKey)) || {};
 } catch {
   progress = {};
 }
-progress.completed ??= [];
-progress.unlocked ??= [];
+if (!Array.isArray(progress.completed)) progress.completed = [];
+if (!Array.isArray(progress.unlocked)) progress.unlocked = [];
 
 function updateProgress() {
   localStorage.setItem(progressKey, JSON.stringify(progress));
@@ -63,192 +65,192 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) checkUpdate();
 });
 
-function campaignList() {
-  const campaigns = { original: {}, expansion: {} };
-  for (const race of races) {
-    campaigns.original[race] = [];
-    campaigns.expansion[race] = [];
-  }
-  const missions = (library?.archives ?? []).map(entry => entry.name.match(missionPattern)).filter(Boolean);
-  missions.sort((a, b) => a[3].localeCompare(b[3], 'en', { numeric: true }));
-  for (const [, expansion = '', race, suffix] of missions) {
-    if (suffix === 'tutorial') continue;
-    const list = campaigns[expansion ? 'expansion' : 'original'][race];
-    const id = expansion + race + '/' + suffix;
-    const number = suffix.match(/\d+/)?.[0];
-    const order = new Set(list.map(mission => mission.number).filter(Boolean));
-    if (number && !order.has(number)) order.add(number);
-    const variant = suffix.match(/\d([a-z])$/)?.[1];
-    const sequence = number ? [...order].indexOf(number) + 1 : 0;
-    list.push({
-      id, number,
-      title: number ? 'Миссия ' + sequence + (variant ? variant.toUpperCase() : '') : 'Секретная миссия',
-      unlocked: sequence === 1 || progress.unlocked.includes(id) || progress.completed.includes(id),
-      completed: progress.completed.includes(id),
-    });
-  }
-  return campaigns;
+function shell(message, allowImport = false) {
+  launcher.hidden = false;
+  status.textContent = message;
+  fileInput.hidden = !allowImport;
+  fileInput.disabled = !allowImport;
+  archiveHint.hidden = !allowImport;
+  reopen.hidden = !allowImport || !library;
 }
 
-async function loadLibrary(file, report) {
-  if (busy) return;
-  busy = true;
-  try {
-    await enableWorker();
-    library = await importLibrary(file, fraction => report('Импорт ZIP · ' + Math.floor(100 * fraction) + '%'));
-    if (localHost) {
-      const url = new URL(location.href);
-      url.searchParams.set('zip', '1');
-      url.searchParams.delete('local');
-      history.replaceState(null, '', url);
-    }
-    navigator.storage?.persist?.().catch(() => {});
-  } finally {
-    busy = false;
-  }
-  menu('Архив установлен. Игра доступна офлайн.');
-}
-
-function menu(status = '') {
-  const viewport = document.querySelector('meta[name=viewport]');
-  viewport.content = viewport.content.replace('viewport-fit=contain', 'viewport-fit=cover');
-  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
-  const installHint = params.get('install') === 'iphone' && !standalone;
-  const maps = library?.maps ?? [];
-  const save = progress.save;
-  showLauncher({
-    ready: Boolean(library),
-    installHint,
-    status,
-    save: save && (!save.mapName || maps.some(map => map.name === save.mapName)) ? save : null,
-    campaigns: campaignList(),
-    maps: maps.map(map => ({ ...map, id: map.name })),
-    onImport: checking ? undefined : loadLibrary,
-    onContinue: () => start(progress.save, true),
-    onMission: id => start({ id, name: 'Кампания · ' + id.split('/')[0].replace(/^exp/, '').replace(/^./, c => c.toUpperCase()) }),
-    onSkirmish: ({ map, player, opponent }) => start({ name: 'Случайная карта', mapName: map.name, player, opponent }),
-  });
-}
-
-function goHome(message = '') {
+function reload({ openFiles = false, message = '' } = {}) {
   if (message) sessionStorage.setItem('starcraft-mobile.launch-status', message);
   const url = new URL(location.href);
   url.searchParams.delete('mission');
-  if (library?.private) url.searchParams.delete('zip');
+  if (openFiles) url.searchParams.set('library', '1');
+  else url.searchParams.delete('library');
   location.replace(url.href);
 }
 
-async function start(choice, resume = false) {
-  if (busy || !library || !choice) return;
-  busy = true;
-  setLauncherStatus('Запуск игры…');
+fileInput.onchange = async () => {
+  const file = fileInput.files[0];
+  if (!file) return;
+  fileInput.disabled = true;
+  reopen.hidden = true;
+  importProgress.hidden = false;
+  importProgress.value = 0;
+  status.textContent = 'Импорт ZIP…';
   try {
-    await launch(choice, resume);
+    await enableWorker();
+    library = await importLibrary(file, fraction => {
+      importProgress.value = fraction;
+      status.textContent = 'Импорт ZIP · ' + Math.floor(100 * fraction) + '%';
+    });
+    navigator.storage?.persist?.().catch(() => {});
+    const url = new URL(location.href);
+    if (localHost) url.searchParams.set('zip', '1');
+    url.searchParams.delete('library');
+    history.replaceState(null, '', url);
+    importProgress.hidden = true;
+    await launch();
   } catch (error) {
-    busy = false;
-    console.error(error);
-    menu(error.message);
+    importProgress.hidden = true;
+    fileInput.value = '';
+    shell(error.message, true);
   }
+};
+reopen.onclick = () => reload();
+
+function readSafeArea() {
+  const style = getComputedStyle(safeAreaProbe);
+  return {
+    top: parseFloat(style.paddingTop) || 0,
+    right: parseFloat(style.paddingRight) || 0,
+    bottom: parseFloat(style.paddingBottom) || 0,
+    left: parseFloat(style.paddingLeft) || 0,
+  };
 }
 
-async function launch(choice, resume) {
-  if (!document.createElement('canvas').getContext('webgl2')) {
-    throw new Error('Браузер не смог открыть WebGL 2.');
-  }
-  const map = choice.mapName && library.maps.find(item => item.name === choice.mapName);
-  if (choice.mapName && !map) throw new Error('Этой карты нет в подключённом архиве.');
-  const viewport = document.querySelector('meta[name=viewport]');
-  viewport.content = viewport.content.replace('viewport-fit=cover', 'viewport-fit=contain');
-  const [coreResponse, mapResponse] = await Promise.all([fetch(packPath + coreName), map && fetch(map.path)]);
-  if (!coreResponse.ok || (map && !mapResponse.ok)) throw new Error('Не удалось прочитать файлы игры.');
-  const core = new Uint8Array(await coreResponse.arrayBuffer());
+function refreshSafeArea() {
+  const config = window.Module?.kpLauncher;
+  if (config) config.safeArea = readSafeArea();
+}
+
+for (const type of ['resize', 'orientationchange', 'pageshow']) {
+  window.addEventListener(type, refreshSafeArea);
+}
+window.visualViewport?.addEventListener('resize', refreshSafeArea);
+
+async function readBytes(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error('Не удалось прочитать файлы игры.');
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+function gameMaps() {
+  const used = new Set(['launcher.scm', 'launcher.scx']);
+  return (library.maps || []).map((map, index) => {
+    const ext = map.path.slice(-4);
+    const safeName = map.name.split(/[\\/]/).at(-1).replace(/[\x00-\x1f:]/g, '_');
+    let filename = safeName.toLowerCase().endsWith(ext) ? safeName : safeName + ext;
+    while (used.has(filename.toLowerCase())) filename = (index + 1) + '-' + filename;
+    used.add(filename.toLowerCase());
+    return { ...map, filename };
+  });
+}
+
+function campaignChoice(mission) {
+  const [, race] = mission.match(missionPattern);
+  return { id: mission, name: 'Кампания · ' + raceLabels[race] };
+}
+
+function currentChoice(engineName, maps) {
+  if (missionPattern.test(engineName)) return campaignChoice(engineName);
+  const filename = engineName.split('/').at(-1);
+  const map = maps.find(entry => entry.filename === filename);
+  if (map) return { name: 'Случайная карта', mapName: map.name, filename };
+  if (/^launcher\.sc[mx]$/.test(filename) && progress.save?.mapName) return progress.save;
+  return null;
+}
+
+async function launch(mission = '') {
+  shell('Запуск игры…');
+  const probe = document.createElement('canvas').getContext('webgl2');
+  if (!probe) throw new Error('Браузер не смог открыть WebGL 2.');
+  probe.getExtension('WEBGL_lose_context')?.loseContext();
+  const maps = gameMaps();
+  const [core, mapFiles] = await Promise.all([
+    readBytes(packPath + coreName),
+    Promise.all(maps.map(async map => ({ ...map, data: await readBytes(map.path) }))),
+  ]);
   if (core.length < 32 || core[0] !== 0x4d || core[1] !== 0x50 || core[2] !== 0x51 || core[3] !== 0x1a) {
     throw new Error('Повреждён основной игровой архив.');
   }
-  const mapBytes = map ? new Uint8Array(await mapResponse.arrayBuffer()) : null;
-  const mapPath = map && '/data/maps/launcher.' + map.path.slice(-3);
   const sizes = library.archives.filter(e => /^koprulu-(cinematics|hd2?|ui-|portraits)/.test(e.name))
     .map(e => packPath + e.name + ' ' + e.size + '\n').join('');
-  const args = ['--graphics', 'original', '--font', 'original', '--play'];
+  const args = ['--graphics', 'original', '--font', 'original'];
   if (matchMedia('(pointer: coarse)').matches) args.push('--frame-cap', '30');
-  if (!resume) args.push(...(mapPath ? ['--map', mapPath] : ['--mission', choice.id]));
+  if (missionPattern.test(mission)) args.push('--mission', mission, '--play');
 
-  let finished = false;
-  let exitAfterSave = false;
+  let activeGame = null;
+  const config = {
+    nativeMenu: true,
+    hasMaps: Boolean(maps.length),
+    hasSave: Boolean(progress.save && (!progress.save.mapName || maps.some(map => map.name === progress.save.mapName))),
+    unlocked: progress.unlocked,
+    completed: progress.completed,
+    briefing: true,
+    safeArea: readSafeArea(),
+    onEvent(type, name, value, extra) {
+      if (type === 'playing' || type === 'loaded') activeGame = currentChoice(name, maps);
+      if (type === 'saved' && activeGame) {
+        progress.save = activeGame;
+        config.hasSave = true;
+        updateProgress();
+      }
+      if (type === 'save-error') console.error('Ошибка записи сохранения', name, value, extra);
+      if (type === 'result') {
+        const saved = progress.save;
+        if (saved && activeGame && (activeGame.id ? activeGame.id === saved.id : activeGame.mapName === saved.mapName)) {
+          delete progress.save;
+          config.hasSave = false;
+        }
+        if (activeGame?.id && value === 3) {
+          if (!progress.completed.includes(activeGame.id)) progress.completed.push(activeGame.id);
+          if (extra && !progress.unlocked.includes(extra)) progress.unlocked.push(extra);
+        }
+        activeGame = null;
+        updateProgress();
+      }
+      if (type === 'exit') reload();
+      if (type === 'library') reload({ openFiles: true });
+      if (type === 'error') reload({ openFiles: true, message: extra || 'Не удалось запустить игру.' });
+    },
+  };
+  const saveMap = progress.save?.mapName && mapFiles.find(map => map.name === progress.save.mapName);
   window.Module = {
     canvas,
     arguments: args,
     locateFile: name => new URL('./engine/' + name, location.href).href,
-    kpLauncher: {
-      resume, briefing: !map,
-      race: raceNumber[choice.player] ?? 6,
-      opponents: [raceNumber[choice.opponent] ?? 6],
-      expansion: true,
-      onEvent(type, name, value, extra) {
-        if (type === 'playing' || type === 'loaded') {
-          // SDL's fill mode hides the body's previous children.
-          document.body.append(leave);
-          leave.hidden = false;
-        }
-        if (type === 'saved' && !finished) {
-          progress.save = choice;
-          updateProgress();
-          if (exitAfterSave && value === 1) goHome();
-        }
-        if (type === 'save-error' && (value === 1 || !exitAfterSave)) {
-          exitAfterSave = false;
-          leave.disabled = false;
-          leave.textContent = 'Повторить сохранение';
-          console.error('Ошибка записи сохранения', name, value, extra);
-        }
-        if (type === 'result') {
-          finished = true;
-          leave.hidden = true;
-          const current = progress.save;
-          if (current && (choice.id ? choice.id === current.id : choice.mapName === current.mapName)) {
-            delete progress.save;
-          }
-          if (choice.id && value === 3) {
-            if (!progress.completed.includes(choice.id)) progress.completed.push(choice.id);
-            if (extra && !progress.unlocked.includes(extra)) progress.unlocked.push(extra);
-          }
-          updateProgress();
-        }
-        if (type === 'exit') goHome();
-        if (type === 'error') goHome(extra || 'Не удалось запустить игру.');
-      },
-    },
+    kpLauncher: config,
     preRun: [module => {
       const fs = (module || window.Module).FS;
       fs.mkdirTree('/data/' + packPath);
       fs.writeFile('/data/' + packPath + coreName, core, { canOwn: true });
       fs.writeFile('/data/generated/web_sizes.txt', sizes);
-      if (mapPath) {
-        fs.mkdirTree('/data/maps');
-        fs.writeFile(mapPath, mapBytes, { canOwn: true });
+      if (mapFiles.length) fs.mkdirTree('/data/maps');
+      for (const map of mapFiles) fs.writeFile('/data/maps/' + map.filename, map.data, { canOwn: true });
+      if (saveMap && !progress.save.filename) {
+        // Saves from the former web menu used a fixed file name for random maps.
+        fs.writeFile('/data/maps/launcher' + saveMap.path.slice(-4), saveMap.data, { canOwn: true });
       }
     }],
     onRuntimeInitialized() {
-      hideLauncher();
+      launcher.hidden = true;
       canvas.hidden = false;
       canvas.focus();
     },
-    onAbort: reason => goHome('Движок остановился: ' + reason),
+    onAbort: reason => reload({ openFiles: true, message: 'Движок остановился: ' + reason }),
     print: console.log,
     printErr: console.error,
   };
-  leave.onclick = () => {
-    exitAfterSave = true;
-    leave.disabled = true;
-    leave.textContent = 'Сохранение…';
-    window.Module.kpLauncher.saveRequested = true;
-  };
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && !leave.hidden && !finished) window.Module.kpLauncher.saveRequested = true;
+    if (document.hidden && activeGame) config.saveRequested = true;
   });
   const script = document.createElement('script');
   script.src = './engine/koprulu.js';
-  script.onerror = () => goHome('Не удалось загрузить движок.');
+  script.onerror = () => reload({ openFiles: true, message: 'Не удалось загрузить движок.' });
   document.head.append(script);
 }
 
@@ -259,29 +261,34 @@ window.addEventListener('keydown', event => {
 }, true);
 
 async function openLibrary() {
-  menu('Проверка архива…');
+  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  if (params.get('install') === 'iphone' && 'standalone' in navigator && !standalone) {
+    document.getElementById('install-hint').hidden = false;
+    shell('');
+    return;
+  }
+  shell('Проверка архива…');
   if (localHost && !params.has('zip')) {
     const response = await fetch('./private-library.json', {cache: 'no-store'}).catch(() => null);
     if (response?.ok && response.headers.get('content-type')?.includes('application/json')) {
       const archives = await response.json();
-      if (archives.some(entry => entry.name === coreName)) library = { private: true, archives, maps: [] };
+      if (archives.some(entry => entry.name === coreName)) library = { archives, maps: [] };
     }
   }
   if (!library) {
     await enableWorker();
     library = await getLibrary();
   }
-  checking = false;
-  const status = sessionStorage.getItem('starcraft-mobile.launch-status') || '';
+  const message = sessionStorage.getItem('starcraft-mobile.launch-status') || '';
   sessionStorage.removeItem('starcraft-mobile.launch-status');
-  menu(status);
-  const mission = params.get('mission');
-  if (mission && Object.values(campaignList()).some(group => Object.values(group).some(list => list.some(entry => entry.id === mission && (localHost || entry.unlocked))))) {
-    await start({ id: mission, name: 'Кампания' });
+  if (params.has('library') || !library) {
+    shell(message, true);
+    return;
   }
+  await launch(params.get('mission') || '');
 }
 
 openLibrary().catch(error => {
-  checking = false;
-  menu(error.message);
+  console.error(error);
+  shell(error.message, true);
 });

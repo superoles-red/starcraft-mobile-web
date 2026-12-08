@@ -19,7 +19,7 @@ if [ "$(git -C "$src" rev-parse HEAD)" != "$pin" ]; then
   echo "Unexpected revision in $src" >&2
   exit 1
 fi
-patches=(skip-tutorial.patch original-touch-console.patch web-launcher.patch)
+patches=(skip-tutorial.patch original-touch-console.patch web-launcher.patch web-safe-area.patch web-menu-backdrop.patch)
 for patch in "${patches[@]}"; do
   if git -C "$src" apply --check "$patch_dir/$patch" 2>/dev/null; then
     git -C "$src" apply "$patch_dir/$patch"

@@ -3,38 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#0c1118">
+  <meta name="theme-color" content="#000000">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="StarCraft">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" sizes="180x180" href="./ui/starcraft-180.png">
   <link rel="icon" href="./ui/starcraft-192.png">
   <link rel="stylesheet" href="./ui/launcher.css">
   <title>StarCraft · Brood War</title>
-  <style>
-    html, body { width: 100%; height: 100%; margin: 0; background: #0c1118; color-scheme: dark; }
-    body:has(#canvas:not([hidden])) { display: grid; place-items: center; overflow: hidden; background: #000; }
-    #canvas { display: block; outline: none; touch-action: none; }
-    #leave-game {
-      position: fixed;
-      inset: max(6px, env(safe-area-inset-top)) auto auto 50%;
-      translate: -50%;
-      border: 1px solid #687984;
-      border-radius: 6px;
-      background: #121c24e8;
-      color: #f2f6fa;
-      font: 600 13px system-ui, sans-serif;
-      padding: 7px 11px;
-      z-index: 2;
-    }
-    [hidden] { display: none !important; }
-  </style>
 </head>
 <body>
-  <main id="launcher" hidden></main>
+  <main id="launcher" hidden>
+    <h1>StarCraft</h1>
+    <p id="install-hint" hidden>В Safari нажмите «Поделиться» и выберите «На экран „Домой“».</p>
+    <p id="archive-hint" hidden>Выберите подготовленный ZIP из приложения «Файлы».</p>
+    <input id="archive" aria-label="Архив игры" type="file" accept=".zip,application/zip" hidden>
+    <p id="launcher-status" role="status"></p>
+    <progress id="import-progress" hidden max="1" aria-label="Импорт архива"></progress>
+    <button id="reopen" type="button" hidden>Открыть игру</button>
+  </main>
   <canvas id="canvas" tabindex="-1" hidden aria-label="StarCraft"></canvas>
-  <button type="button" id="leave-game" hidden>Сохранить и выйти</button>
+  <div id="safe-area" aria-hidden="true"></div>
   <script type="module" src="./launch.js"></script>
 </body>
 </html>

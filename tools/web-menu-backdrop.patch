@@ -1,0 +1,44 @@
+diff --git a/native/kp_core/src/ui/kp_ui_canvas.c b/native/kp_core/src/ui/kp_ui_canvas.c
+index 127be7f..2cb004e 100644
+--- a/native/kp_core/src/ui/kp_ui_canvas.c
++++ b/native/kp_core/src/ui/kp_ui_canvas.c
+@@ -720,6 +720,27 @@ static void build_shade(const KpUi *ui, KpUiCanvas *c)
+ 	c->shade_serial = ui->glue.palette_serial + 1;
+ }
+ 
++/* Fit the existing theme backdrop behind the UI on a differently shaped web display. The dialog and its animated
++ * controls keep their own original geometry. Only the exposed backdrop is scaled. */
++static void launcher_margins(KpUi *ui, KpUiCanvas *c, int32_t x, int32_t y, int32_t w, int32_t h)
++{
++	const KpUiSurface *bg = &ui->glue.background;
++	double dx = (double)bg->w / c->w, dy = (double)bg->h / c->h;
++	double step = dx < dy ? dx : dy;
++	double left = (bg->w - c->w * step) * 0.5, top = (bg->h - c->h * step) * 0.5;
++	int32_t i, j;
++	for (j = 0; j < c->h; j++) {
++		const uint8_t *row = bg->pixels + (size_t)(int32_t)(top + j * step) * (size_t)bg->w;
++		for (i = 0; i < c->w; i++) {
++			if (j >= y && j < y + h && i >= x && i < x + w) {
++				i = x + w - 1;
++				continue;
++			}
++			put(c, i, j, c->shade[row[(int32_t)(left + i * step)]], OPAQUE);
++		}
++	}
++}
++
+ /* A fixed screen's margins around its dialog d at (x, y): the dialog's pixels as composed (src, the vector glyphs taken
+  * out) and their owners (NULL none), from the dialog's compose (one owners' pass per surface: the items once, the
+  * development checks' counts once). */
+@@ -732,6 +753,11 @@ static void draw_margins(KpUi *ui, KpUiCanvas *c, const KpUiControl *d, int32_t
+ 	/* the HD interface (not the original's, ADR 0013 R4d): a margin pixel is its edge pixel's item, whose art (a
+ 	 * wide glue background) may reach there */
+ 	if (c->shade_serial != ui->glue.palette_serial + 1) build_shade(ui, c);
++	if (ui->single_slot && !owners && d->image == ui->glue.background.pixels &&
++		d->image != NULL && ui->glue.background.w > 0 && ui->glue.background.h > 0 && (c->w > w || c->h > h)) {
++		launcher_margins(ui, c, x, y, w, h);
++		return;
++	}
+ 	for (j = 0; j < c->h; j++) {
+ 		int32_t sy = j - y < 0 ? 0 : (j - y >= h ? h - 1 : j - y);
+ 		int inside_row = j >= y && j < y + h;

@@ -11,7 +11,7 @@ WORKER = "local-files.js"
 SHELL = {
     "index.html", "launch.js", "local-library.js", "manifest.webmanifest",
     "engine/koprulu.js", "engine/NOTICES.txt", WASM,
-    "ui/starcraft-180.png", "ui/starcraft-192.png", "ui/starcraft-512.png", "ui/launcher.js", "ui/launcher.css",
+    "ui/starcraft-180.png", "ui/starcraft-192.png", "ui/starcraft-512.png", "ui/launcher.css",
 }
 
 
