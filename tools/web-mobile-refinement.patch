@@ -1,0 +1,674 @@
+diff --git a/native/kp_app/kp_touch.c b/native/kp_app/kp_touch.c
+index 209aad4..1a307af 100644
+--- a/native/kp_app/kp_touch.c
++++ b/native/kp_app/kp_touch.c
+@@ -175,7 +175,7 @@ static void down(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 	if (t->parked && !t->placing && t->kind != KP_TOUCH_BUTTON) park(t, 0, 0, 0);
+ 	if (t->host.map_tap && (t->kind == KP_TOUCH_SELECT || t->kind == KP_TOUCH_ORDER || t->placing)) {
+ 		t->map_pair = !t->placing && map_pair_at(t, x, y, now_ms, KP_TOUCH_DOUBLE_DP);
+-		if (!t->map_pair && (t->placing || t->map_subject || !map_pair_at(t, x, y, now_ms, 84))) {
++		if (!t->map_pair && (t->placing || !map_pair_at(t, x, y, now_ms, 84))) {
+ 			map_commit(t);
+ 			t->map_pending = 0;
+ 		}
+@@ -235,7 +235,7 @@ static void move(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 		if (t->host.map_tap) {
+ 			if (dist(t->start_x, t->start_y, x, y) <= 8 * t->px_per_dp) break;
+ 			if (!t->placing && (t->box_armed ||
+-				(!t->map_subject && map_pair_at(t, t->start_x, t->start_y, t->start_ms, 84)))) {
++				map_pair_at(t, t->start_x, t->start_y, t->start_ms, 84))) {
+ 				t->state = KP_TOUCH_BOX;
+ 				t->map_pending = t->box_armed = 0;
+ 				mouse(t, KP_UI_MOUSE_MOVE, t->start_x, t->start_y);
+@@ -345,6 +345,8 @@ static void up(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 		t->state = KP_TOUCH_SPENT;
+ 		return;
+ 	}
++	/* A lift can be the first event beyond the drag threshold. */
++	if (t->host.map_tap && t->state == KP_TOUCH_PRESS_VIEW) move(t, id, x, y, now_ms);
+ 	switch (t->state) {
+ 	case KP_TOUCH_PRESS_PANEL:
+ 		mouse(t, KP_UI_LEFT_UP, x, y);
+diff --git a/native/kp_app/kp_touch.h b/native/kp_app/kp_touch.h
+index 4d309c8..d56f36f 100644
+--- a/native/kp_app/kp_touch.h
++++ b/native/kp_app/kp_touch.h
+@@ -72,7 +72,7 @@ typedef struct {
+ 	void (*zoom)(void *ud, double factor, double from_x, double from_y, double to_x, double to_y);
+ 	/* Optional mobile game controls; panel and native mouse input still use the ordinary events. */
+ 	int (*map_hit)(void *ud, int32_t x, int32_t y, double margin);
+-	void (*map_tap)(void *ud, int action, int32_t x, int32_t y, int subject);
++	int (*map_tap)(void *ud, int action, int32_t x, int32_t y, int subject);
+ 	/* a host button's moment (KP_TOUCH_BUTTON_*) at the logical point (NULL: no buttons) */
+ 	void (*button)(void *ud, int moment, int32_t x, int32_t y);
+ 	/* the row height in logical pixels of a panel's list that scrolls at the logical point, 0 none (NULL: no lists) */
+diff --git a/native/kp_app/kp_touch_map.h b/native/kp_app/kp_touch_map.h
+index 1426e6b..bc8b835 100644
+--- a/native/kp_app/kp_touch_map.h
++++ b/native/kp_app/kp_touch_map.h
+@@ -7,9 +7,9 @@ static int map_pair_at(const KpTouch *t, double x, double y, uint32_t now, doubl
+ 		dist(t->tap_x, t->tap_y, x, y) <= radius * t->px_per_dp;
+ }
+
+-static void map_tap(KpTouch *t, int action, double x, double y, int subject)
++static int map_tap(KpTouch *t, int action, double x, double y, int subject)
+ {
+-	t->host.map_tap(t->host.ud, action, (int32_t)floor(x), (int32_t)floor(y), subject);
++	return t->host.map_tap(t->host.ud, action, (int32_t)floor(x), (int32_t)floor(y), subject);
+ }
+
+ static void map_commit(KpTouch *t)
+@@ -28,10 +28,10 @@ static void map_single_or_double(KpTouch *t, double x, double y, uint32_t now, i
+ 	}
+ 	if (target != KP_TOUCH_SELECT && target != KP_TOUCH_ORDER) return;
+ 	subject = t->host.map_hit(t->host.ud, (int32_t)floor(x), (int32_t)floor(y), 7 * t->px_per_dp);
+-	if (t->map_pair && subject == t->map_subject) {
++	if (t->map_pair) {
+ 		t->map_pending = 0;
+-		if (!subject) t->box_armed = 1;
+-		else map_tap(t, KP_TOUCH_TAP_DOUBLE, x, y, subject);
++		int handled = map_tap(t, KP_TOUCH_TAP_DOUBLE, x, y, subject);
++		t->box_armed = !subject && !handled;
+ 		return;
+ 	}
+ 	map_commit(t);
+diff --git a/native/kp_app/sdl/kp_app_input.c b/native/kp_app/sdl/kp_app_input.c
+index 156fae1..a0e3efd 100644
+--- a/native/kp_app/sdl/kp_app_input.c
++++ b/native/kp_app/sdl/kp_app_input.c
+@@ -10,6 +10,9 @@
+ EM_JS(int, take_mission_action, (void), {
+ 	return Module.kpLauncher?.menuUI?.takeAction() || 0;
+ })
++EM_JS(int, mobile_contact_lost, (void), {
++	return Module.kpLauncher?.contactLost?.() ? 1 : 0;
++})
+ EM_JS(int, take_random_action, (void), {
+ 	return Module.kpLauncher?.menuUI?.randomMap?.takeAction() || 0;
+ })
+@@ -326,7 +329,7 @@ static void touch_zoom(void *ud, double factor, double from_x, double from_y, do
+ 	double previous, next;
+ 	if (!mobile_map(a)) return;
+ 	previous = kp_flow_map_scale(f);
+-	next = fmin(1, fmax(kp_flow_min_map_scale(f), previous * factor));
++	next = fmin(1.5, fmax(1, previous * factor));
+ 	f->map_zoom = f->ui->map_zoom = next;
+ 	touch_camera_delta(a, from_x / previous - to_x / next, from_y / previous - to_y / next);
+ }
+@@ -341,27 +344,28 @@ static int mobile_hit(void *ud, int32_t x, int32_t y, double margin)
+ 	return kp_ui_map_touch_hit(f->ui, (int32_t)floor(x / zoom), (int32_t)floor(y / zoom), (int32_t)ceil(margin / zoom));
+ }
+
+-static void mobile_tap(void *ud, int action, int32_t x, int32_t y, int subject)
++static int mobile_tap(void *ud, int action, int32_t x, int32_t y, int subject)
+ {
+ 	KpApp *a = (KpApp *)ud;
+ 	KpFlow *f = &a->flow;
+ 	KpUi *ui = f->ui;
+ 	double zoom = kp_flow_map_scale(f);
+-	if (!mobile_map(a) || ui->input.targeting) return;
++	if (!mobile_map(a) || ui->input.targeting) return 0;
+ 	kp_ui_set_screen(ui, (int32_t)f->cam_x, (int32_t)f->cam_y);
+ 	x = (int32_t)floor(x / zoom);
+ 	y = (int32_t)floor(y / zoom);
+ 	if (action == KP_TOUCH_TAP_PREVIEW) {
+ 		if (touch_placing(a)) kp_ui_touch_build_preview(ui, x, y);
+-		return;
++		return 0;
+ 	}
+-	if (touch_placing(a)) return;
++	if (touch_placing(a)) return 0;
+ 	switch (action) {
+ 	case KP_TOUCH_TAP_REMEMBER: kp_ui_map_touch_remember(ui); break;
+ 	case KP_TOUCH_TAP_SELECT: kp_ui_map_touch_select(ui, subject); break;
+-	case KP_TOUCH_TAP_DOUBLE: kp_ui_map_touch_double(ui, x, y, subject); break;
++	case KP_TOUCH_TAP_DOUBLE: return kp_ui_map_touch_double(ui, x, y, subject);
+ 	default: break;
+ 	}
++	return 0;
+ }
+
+ static void mobile_placement(KpApp *a)
+@@ -459,6 +463,7 @@ void kp_input_finger(KpApp *a, int type, int64_t id, double lx, double ly)
+ #ifdef __EMSCRIPTEN__
+ 		if (a->flow.launcher) {
+ 			int target = touch_target(a, (int32_t)lx, (int32_t)ly);
++			if (mobile_map(a) && target != KP_TOUCH_PANEL) kp_ui_card_unarm(a->flow.ui);
+ 			a->touch.host.zoom = touch_zoom;
+ 			a->touch.host.map_hit = mobile_hit;
+ 			a->touch.host.map_tap = mobile_tap;
+@@ -496,7 +501,14 @@ void kp_input_frame(KpApp *a)
+ 		a->touch.velocity_x != 0 || a->touch.velocity_y != 0)) kp_touch_cancel(&a->touch);
+ #ifdef __EMSCRIPTEN__
+ 	if (a->flow.launcher) {
+-		if (a->flow.ui) a->flow.ui->touch_placement = a->touch_mode != 0;
++		if (kp_touch_active(&a->touch) && mobile_contact_lost()) {
++			kp_touch_cancel(&a->touch);
++			touch_cancel(a);
++		}
++		if (a->flow.ui) {
++			a->flow.ui->touch_placement = a->touch_mode != 0;
++			if (!mobile_map(a)) kp_ui_card_unarm(a->flow.ui);
++		}
+ 		if (!mobile_map(a) && (a->touch.map_pending || a->touch.box_armed || a->touch.velocity_x != 0 || a->touch.velocity_y != 0))
+ 			kp_touch_cancel(&a->touch);
+ 		mobile_placement(a);
+@@ -713,7 +725,7 @@ void kp_input_event(KpApp *a, const SDL_Event *e)
+ 		finger(a, KP_TOUCH_UP, &e->tfinger);
+ 		break;
+ 	case SDL_EVENT_FINGER_CANCELED:
+-		finger(a, KP_TOUCH_CANCEL, &e->tfinger);
++		kp_touch_cancel(&a->touch);
+ 		break;
+ 	case SDL_EVENT_MOUSE_MOTION:
+ 		if (e->motion.which == SDL_TOUCH_MOUSEID) break; /* a finger's synthetic mouse (the touch layer has the finger) */
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index ddecb87..a373646 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -736,6 +736,9 @@ typedef struct {
+ 	uint8_t order, suborder;         /* 0x6aaaf2, 0x6aaaf3: the status unit's orders the highlight was made for */
+ 	uint16_t highlight;              /* 0x6aab00: the highlighted icon */
+ 	int32_t hovered;                 /* 0x6aaaec */
++	int32_t confirm_control;
++	uint32_t confirm_record;
++	int64_t confirm_selection;
+ 	uint16_t costs[8], level;        /* 0x6aab04.., the tooltip's cost line; its upgrade level */
+ 	const KpUiFile *buttons, *icons; /* unit\cmdbtns\<race>cmdbtns.grp, cmdicons.grp */
+ 	uint8_t slices[96];              /* 0x6aaa88: unit\cmdbtns\ticon.pcx, six remaps of 16 */
+@@ -2022,6 +2025,7 @@ enum { KP_UI_GAME_MENU, KP_UI_GAME_MENU_HELP, KP_UI_GAME_MENU_OPTIONS, KP_UI_GAM
+ 	KP_UI_GAME_MENU_SAVE, KP_UI_GAME_MENU_LOAD };
+ void kp_ui_game_menu(KpUi *ui, int which);
+ int32_t kp_ui_web_pause_close(KpUi *ui, int32_t dialog);
++void kp_ui_draw_external_close(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const int16_t clip[4]);
+ /* The options dialogs (kp_ui_options.c): OpenSoundOptions 0x49ed20, OpenSpeedOptions 0x49f060, OpenVideoOptions
+  * 0x4be5c0; ApplyVolumeOptions 0x49ea60. */
+ enum { KP_UI_OPTIONS_SPEED = 1, KP_UI_OPTIONS_SOUND, KP_UI_OPTIONS_VIDEO, KP_UI_OPTIONS_TIPS, KP_UI_OPTIONS_TIPS_AUTOMATIC,
+@@ -2199,7 +2203,7 @@ int kp_ui_touch_target(KpUi *ui, int32_t x, int32_t y);
+ int kp_ui_map_touch_hit(KpUi *ui, int32_t x, int32_t y, int32_t margin);
+ void kp_ui_map_touch_remember(KpUi *ui);
+ void kp_ui_map_touch_select(KpUi *ui, int subject);
+-void kp_ui_map_touch_double(KpUi *ui, int32_t x, int32_t y, int subject);
++int kp_ui_map_touch_double(KpUi *ui, int32_t x, int32_t y, int subject);
+ /* The touch pad (phase 10, ADR 0014 point 4; ours, not the original's): a column of buttons drawn into s (index 0
+  * where no button is) in the game's font, with the outline of the tooltip's box and a fill of the translucent dialogs'
+  * blend colour (kp_ui_canvas_translucent); buttons[0..count) top first (KP_UI_PAD_*: a group 0..9, Shift, the groups'
+@@ -2589,6 +2593,7 @@ void kp_ui_card_override(KpUi *ui, uint16_t set);
+ void kp_ui_card_tooltip(KpUi *ui, int32_t c);
+ int kp_ui_card_is_cancel(const KpUi *ui, const KpUiControl *c);
+ void kp_ui_card_hide_tooltip(KpUi *ui);
++void kp_ui_card_unarm(KpUi *ui);
+ void kp_ui_button_action(KpUi *ui, uint32_t address, uint16_t value, uint8_t shift);
+ void kp_ui_begin_targeting(KpUi *ui, uint8_t unit_order, uint8_t ground_order, uint8_t fog_order);
+ uint8_t kp_ui_finish_targeting(KpUi *ui, int64_t unit, uint16_t fog_type);
+diff --git a/native/kp_core/src/ui/kp_ui_canvas.c b/native/kp_core/src/ui/kp_ui_canvas.c
+index eb21c4c..ea4ca0e 100644
+--- a/native/kp_core/src/ui/kp_ui_canvas.c
++++ b/native/kp_core/src/ui/kp_ui_canvas.c
+@@ -8,6 +8,7 @@
+
+ #include <stdlib.h>
+ #include <string.h>
++#include <math.h>
+
+ #define OPAQUE 255
+ #define FLAG_BACKDROP 0x10000000u   /* a dialog composited onto the backdrop with its flags (0x4c5630) */
+@@ -940,6 +941,22 @@ void kp_ui_canvas_game_view(KpUi *ui, KpUiCanvas *c, int32_t x, int32_t y)
+ 	clip[1] = y;
+ 	clip[2] = x + (int32_t)(ui->view_w * zoom);
+ 	clip[3] = y + (int32_t)(ui->view_h * zoom);
++	if (ui->single_slot) {
++		const KpImages *world = ui->game->w;
++		int32_t left = x + (int32_t)lround(-p->screen_x * zoom);
++		int32_t top = y + (int32_t)lround(-p->screen_y * zoom);
++		int32_t right = left + (int32_t)lround(world->map_w_px * zoom) - 1;
++		int32_t bottom = top + (int32_t)lround(world->map_h_px * zoom) - 1;
++		uint8_t grey = ui->ui_colours[7]; /* neutral 0x808080 */
++		for (int32_t xx = left > clip[0] ? left : clip[0]; xx <= right && xx < clip[2]; xx++) {
++			if (top > clip[1]) put_view(c, clip, xx, top, grey);
++			if (bottom < clip[3] - 1) put_view(c, clip, xx, bottom, grey);
++		}
++		for (int32_t yy = top > clip[1] ? top : clip[1]; yy <= bottom && yy < clip[3]; yy++) {
++			if (left > clip[0]) put_view(c, clip, left, yy, grey);
++			if (right < clip[2] - 1) put_view(c, clip, right, yy, grey);
++		}
++	}
+ 	/* DrawDragBox 0x4bcc40: an active box while a mouse button is down (with none it ended, kp_ui_game_view_update) */
+ 	if (p->box && p->mouse_state != 0) {
+ 		outline_view(c, clip, x + (int32_t)(p->box_left * zoom), y + (int32_t)(p->box_top * zoom),
+diff --git a/native/kp_core/src/ui/kp_ui_card.c b/native/kp_core/src/ui/kp_ui_card.c
+index 23a8940..6acc30d 100644
+--- a/native/kp_core/src/ui/kp_ui_card.c
++++ b/native/kp_core/src/ui/kp_ui_card.c
+@@ -102,13 +102,40 @@ int kp_ui_card_is_cancel(const KpUi *ui, const KpUiControl *c)
+ 	}
+ }
+
++static int purchase_action(uint32_t action)
++{
++	switch (action) {
++	case 0x47c380: case 0x47c390: /* train a unit or fighter */
++	case 0x47c4f0: case 0x47ca20: /* morph a unit or building */
++	case 0x47c660: case 0x47ca10: /* research or upgrade */
++		return 1;
++	default: return 0;
++	}
++}
++
++static int armed_purchase(const KpUi *ui, const KpUiControl *c)
++{
++	const KpUiCard *k = &ui->card;
++	return k->confirm_record && k->confirm_control == c - ui->controls && k->confirm_record == c->user &&
++		k->confirm_selection == ui->hud.selection_serial && !(c->flags & KP_UI_DISABLED);
++}
++
++void kp_ui_card_unarm(KpUi *ui)
++{
++	KpUiCard *k = cc(ui);
++	if (!k->confirm_record) return;
++	k->confirm_record = 0;
++	if (k->dialog >= 0 && ui->controls[k->confirm_control].parent == k->dialog)
++		kp_ui_mark_dirty(ui, k->confirm_control);
++}
++
+ /* --- drawing --- */
+
+ /* DrawCommandButton 0x4a0c00. */
+ static void draw_button(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const int16_t clip[4])
+ {
+ 	KpUiCard *k = cc(ui);
+-	int pressed = (c->flags & KP_UI_PRESSED) ? 1 : 0, slice, i;
++	int pressed = (c->flags & KP_UI_PRESSED) || armed_purchase(ui, c), slice, i;
+ 	int32_t w = c->right - c->left + 1, h = c->bottom - c->top + 1, fw, fh, crop[4];
+ 	(void)x;
+ 	(void)y;
+@@ -394,6 +421,14 @@ static void show_text(KpUi *ui, const uint8_t *text)
+ 	}
+ 	if (d->active < 0) return;
+ 	b = &ui->controls[d->active];
++	if (armed_purchase(ui, b)) {
++		if (text != (const uint8_t *)plain) {
++			snprintf((char *)plain, sizeof plain, "%s", (const char *)text);
++			text = plain;
++		}
++		size_t length = strlen((const char *)text);
++		snprintf((char *)plain + length, sizeof plain - length, "\nTap again to confirm");
++	}
+ 	kp_ui_tooltip_over(ui, d->left + b->left, d->top - 1 + b->top, text, cost_line);
+ }
+
+@@ -568,6 +603,7 @@ void kp_ui_card_refresh(KpUi *ui)
+ 	int64_t status = ui->hud.status_unit;
+ 	uint16_t set;
+ 	if (k->dialog < 0 || g == NULL) return;
++	if (k->confirm_selection != ui->hud.selection_serial) kp_ui_card_unarm(ui);
+ 	if (g->w->replay) replay_clock(ui);
+ 	if (ui->hud.card_refresh && (k->forced == KP_UI_SET_NONE || g->w->replay)) kp_ui_card_modes(ui);
+ 	if (k->forced != KP_UI_SET_NONE) set = k->forced;
+@@ -652,7 +688,21 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+ 		}
+ 		if (e->code == KP_UI_CLOSE) { /* activate: the record's action */
+ 			rec = record_of(ui, c);
+-			if (rec) kp_ui_button_action(ui, kp_le_u32(rec + 8), (uint16_t)kp_le_u16(rec + 14), ui->input.keys[0]);
++			if (!rec) return 1;
++			uint32_t action = kp_le_u32(rec + 8);
++			int confirm = armed_purchase(ui, c);
++			kp_ui_card_unarm(ui);
++			if (!confirm && ui->single_slot && ui->launcher_touch && purchase_action(action)) {
++				KpUiCard *k = cc(ui);
++				int32_t self = (int32_t)(c - ui->controls);
++				k->confirm_control = self;
++				k->confirm_record = c->user;
++				k->confirm_selection = ui->hud.selection_serial;
++				kp_ui_mark_dirty(ui, self);
++				kp_ui_card_tooltip(ui, self);
++				return 1;
++			}
++			kp_ui_button_action(ui, action, (uint16_t)kp_le_u16(rec + 14), ui->input.keys[0]);
+ 			return 1;
+ 		}
+ 		if (e->code == KP_UI_HIT_TEST) return (c->flags & KP_UI_DISABLED) ? 1 : stock(ui, c, e);
+@@ -731,6 +781,7 @@ int kp_ui_card_create(KpUi *ui)
+ 	memset(k, 0, sizeof *k);
+ 	k->dialog = -1;
+ 	k->set = k->forced = k->merged = KP_UI_SET_NONE;
++	k->confirm_record = 0;
+ 	k->highlight = ICON_NONE;
+ 	k->hovered = -1;
+ 	snprintf(path, sizeof path, "unit\\cmdbtns\\%ccmdbtns.grp", RACE_LETTERS[race]);
+diff --git a/native/kp_core/src/ui/kp_ui_console.c b/native/kp_core/src/ui/kp_ui_console.c
+index 82fc3d4..dfcfce5 100644
+--- a/native/kp_core/src/ui/kp_ui_console.c
++++ b/native/kp_core/src/ui/kp_ui_console.c
+@@ -246,7 +246,7 @@ static int menu_dialog_interact(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 	if (e->type == KP_UI_USER && e->code == KP_UI_CREATE) {
+ 		d->flags |= MENU_DIALOG_FLAG;
+ 		kp_ui_bind_interacts(ui, self, CHILDREN, 1);
+-		kp_ui_capture_console(ui, self);
++		if (!ui->single_slot) kp_ui_capture_console(ui, self);
+ 	}
+ 	if (e->type == KP_UI_USER && e->code == KP_UI_HIT_TEST) return 1;
+ 	if (e->type == KP_UI_MOUSE_MOVE) menu_hover(ui, self, -1, e);
+diff --git a/native/kp_core/src/ui/kp_ui_gamemenu.c b/native/kp_core/src/ui/kp_ui_gamemenu.c
+index e6195e2..224413c 100644
+--- a/native/kp_core/src/ui/kp_ui_gamemenu.c
++++ b/native/kp_core/src/ui/kp_ui_gamemenu.c
+@@ -177,11 +177,12 @@ static void quit_label(KpUi *ui, int32_t dialog)
+
+ int32_t kp_ui_web_pause_close(KpUi *ui, int32_t dialog)
+ {
+-	if (!ui->single_slot || !ui->launcher_touch || handler_of(ui) != game_menu_handler) return -1;
+-	return kp_ui_find_control(ui, dialog, ID_CANCEL);
++	if (!ui->single_slot || !ui->launcher_touch) return -1;
++	int32_t close = kp_ui_find_control(ui, dialog, ID_CANCEL);
++	return close >= 0 && ui->controls[close].draw == kp_ui_draw_external_close ? close : -1;
+ }
+
+-static void draw_external_close(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const int16_t clip[4])
++void kp_ui_draw_external_close(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const int16_t clip[4])
+ {
+ 	(void)ui;
+ 	(void)c;
+@@ -193,7 +194,7 @@ static void draw_external_close(KpUi *ui, KpUiControl *c, int32_t x, int32_t y,
+ static void phone_game_menu(KpUi *ui, int32_t dialog)
+ {
+ 	int32_t restart = kp_ui_find_control(ui, dialog, ID_PAUSE);
+-	int32_t close = kp_ui_web_pause_close(ui, dialog);
++	int32_t close = kp_ui_find_control(ui, dialog, ID_CANCEL);
+ 	hide(ui, dialog, ID_SAVE);
+ 	hide(ui, dialog, ID_LOAD);
+ 	hide(ui, dialog, 4); /* the original Help menu */
+@@ -205,7 +206,7 @@ static void phone_game_menu(KpUi *ui, int32_t dialog)
+ 	pause_button(ui, dialog, ID_PAUSE, 20, 144, 107, 44, "rRestart");
+ 	pause_button(ui, dialog, 6, 137, 144, 107, 44, "mMain Menu");
+ 	pause_button(ui, dialog, ID_CANCEL, 220, 5, 35, 28, "\x1b" "×");
+-	if (close >= 0) ui->controls[close].draw = draw_external_close;
++	if (close >= 0) ui->controls[close].draw = kp_ui_draw_external_close;
+ }
+
+ static void phone_confirmation(KpUi *ui, int32_t dialog, const char *const lines[3])
+diff --git a/native/kp_core/src/ui/kp_ui_input.c b/native/kp_core/src/ui/kp_ui_input.c
+index 02ffe77..471463d 100644
+--- a/native/kp_core/src/ui/kp_ui_input.c
++++ b/native/kp_core/src/ui/kp_ui_input.c
+@@ -851,7 +851,7 @@ static int right_click_feedback(KpUi *ui, int64_t target)
+ }
+
+ /* RightClickInGame 0x47f300: the normal mode's right button. */
+-static void right_click_at(KpUi *ui, int32_t mx, int32_t my, int64_t u)
++static int right_click_at(KpUi *ui, int32_t mx, int32_t my, int64_t u)
+ {
+ 	KpGame *g = game(ui);
+ 	KpUiInput *p = in(ui);
+@@ -859,13 +859,14 @@ static void right_click_at(KpUi *ui, int32_t mx, int32_t my, int64_t u)
+ 	int32_t f;
+ 	uint8_t cmd[10];
+ 	int k, ok = 0;
+-	if (p->mirror[0] == 0 || kp_unit_get_owner(g, p->mirror[0]) != g->local_player) return; /* 0x4720f0 */
+-	if (status == 0 || g->w->replay || kp_unit_get_owner(g, status) != g->local_player) return;
++	if (mx < 0 || my < 0 || mx >= g->w->map_w_px || my >= g->w->map_h_px) return 0;
++	if (p->mirror[0] == 0 || kp_unit_get_owner(g, p->mirror[0]) != g->local_player) return 0; /* 0x4720f0 */
++	if (status == 0 || g->w->replay || kp_unit_get_owner(g, status) != g->local_player) return 0;
+ 	for (k = 0; k < SLOTS; k++) ok |= ui->hud.selection[k] != 0 && takes_right_click(g, ui->hud.selection[k]);
+-	if (!ok) return;
++	if (!ok) return 0;
+ 	if (ui->hud.selection_count == 1 && u == status
+ 		&& !((kp_unit_get_status(g, u) & STATUS_GROUNDED_BUILDING) && kp_rally_producer(kp_unit_get_type(g, u)))) {
+-		return;
++		return 0;
+ 	}
+ 	if (u == 0) {
+ 		ok = 0;
+@@ -875,7 +876,7 @@ static void right_click_at(KpUi *ui, int32_t mx, int32_t my, int64_t u)
+ 			c = kp_right_click_action(g, ui->hud.selection[k]);
+ 			ok |= c == 1 || c == 2 || c == 4 || c == 5 || c == 6;
+ 		}
+-		if (!ok) return;
++		if (!ok) return 0;
+ 	}
+ 	f = kp_fog_at_point(g->w, mx, my);
+ 	if (f != KP_NONE) type = g->w->fog.kind[f];
+@@ -888,6 +889,7 @@ static void right_click_at(KpUi *ui, int32_t mx, int32_t my, int64_t u)
+ 	cmd[9] = p->keys[0];
+ 	kp_ui_queue_command(ui, cmd, sizeof cmd); /* SendRightClickCommand 0x4740a0 */
+ 	if (right_click_feedback(ui, u)) kp_ui_yes_sound(ui, status);
++	return 1;
+ }
+
+ static void right_click(KpUi *ui, KpUiEvent *e)
+diff --git a/native/kp_core/src/ui/kp_ui_lines.c b/native/kp_core/src/ui/kp_ui_lines.c
+index 7897f29..f0fb596 100644
+--- a/native/kp_core/src/ui/kp_ui_lines.c
++++ b/native/kp_core/src/ui/kp_ui_lines.c
+@@ -194,7 +194,7 @@ static const uint8_t *touch_mission_hint(const uint8_t *text)
+ {
+ 	static const struct { const char *original, *touch; } hints[] = {
+ 		{ "You can select multiple units by clicking",
+-		  "TIP\nDouble-tap empty ground, then drag a box around your units.\n"
++		  "TIP\nTap twice and drag on the second touch to draw a selection box.\n"
+ 		  "Double-tap an already selected unit to select nearby units of the same type." },
+ 		{ "Select a unit and right-click on",
+ 		  "TIP\nSelect a unit, then double-tap a Shield Battery to recharge its shields.\n"
+diff --git a/native/kp_core/src/ui/kp_ui_options.c b/native/kp_core/src/ui/kp_ui_options.c
+index c8a5871..4d1998e 100644
+--- a/native/kp_core/src/ui/kp_ui_options.c
++++ b/native/kp_core/src/ui/kp_ui_options.c
+@@ -197,6 +197,10 @@ static void live_settings_close_button(KpUi *ui, int32_t dialog)
+ 	int32_t ok = kp_ui_find_control(ui, dialog, ID_OK);
+ 	if (ok >= 0) kp_ui_hide_control(ui, ok);
+ 	pause_button(ui, dialog, ID_CANCEL, 220, 5, 35, 38, "\x1b" "×");
++	if (ui->launcher_touch) {
++		int32_t close = kp_ui_find_control(ui, dialog, ID_CANCEL);
++		if (close >= 0) ui->controls[close].draw = kp_ui_draw_external_close;
++	}
+ 	ui->options_pending = 0;
+ 	ui->options_preview = 0;
+ }
+@@ -582,14 +586,14 @@ static const char *const TOUCH_TIPS[TIPS_EXPANSION + 1] = {
+ 	[38] = "Upgrade Overlords at the Lair or Hive to carry units. Select the units, then double-tap the upgraded Overlord to load them.",
+ 	[39] = "Choose Random Map from the main menu to play a skirmish outside the campaigns.",
+ 	[40] = "Use Show Tips at Startup in the in-game Options to choose whether tips appear when a mission starts.",
+-	[42] = "To select a group, double-tap empty ground, then drag a box around the units.",
++	[42] = "To select a group, tap twice and drag on the second touch to draw a box around the units.",
+ 	[49] = "When placing a building, tap its location, then tap Place to build it or Cancel to back out.",
+ 	[55] = "Music and effects volumes can be adjusted independently in Options.",
+ 	[57] = "Choose Main Menu from the in-game menu to leave the mission and keep your progress for Continue.",
+ 	[61] = "The rectangle on the minimap shows which part of the battlefield you are viewing.",
+ 	[62] = "To replace a Reaver's Scarabs, select the Reaver and tap Build Scarab.",
+ 	[65] = "Double-tap an already selected friendly unit to select nearby units of the same type.",
+-	[67] = "Double-tap empty ground and drag to select several units at once, including different unit types.",
++	[67] = "Double-tap a point on the ground to move your selected units there.",
+ 	[68] = "Select two High Templars and tap Archon Warp to merge them into an Archon.",
+ 	[69] = "Tap a selected unit's animated portrait to center the view on that unit.",
+ 	[71] = "Select several units together to give them the same order from the command buttons.",
+diff --git a/native/kp_core/src/ui/kp_ui_status.c b/native/kp_core/src/ui/kp_ui_status.c
+index 8b49970..68ab3d4 100644
+--- a/native/kp_core/src/ui/kp_ui_status.c
++++ b/native/kp_core/src/ui/kp_ui_status.c
+@@ -593,7 +593,9 @@ int kp_ui_web_status_kind(const KpUi *ui, const KpUiControl *c)
+ 		const char *colour = strpbrk((const char *)c->text, "\x06\x03");
+ 		return colour == NULL ? 16 : *colour == 6 ? 17 : 18;
+ 	}
+-	case C_ENERGY: case C_STATUS: case C_KILLS: return 15;
++	case C_ENERGY: case C_STATUS: case C_KILLS:
++	case C_QUEUE_LABEL: case C_BUILD_LABEL: case C_RESEARCH_LABEL: case C_MORPH_LABEL: return 15;
++	case C_SUPPLY_1: case C_SUPPLY_2: case C_SUPPLY_3: case C_SUPPLY_4: return 20;
+ 	default: return 0;
+ 	}
+ }
+diff --git a/native/kp_core/src/ui/kp_ui_touch_map.h b/native/kp_core/src/ui/kp_ui_touch_map.h
+index 690f44c..7498385 100644
+--- a/native/kp_core/src/ui/kp_ui_touch_map.h
++++ b/native/kp_core/src/ui/kp_ui_touch_map.h
+@@ -89,12 +89,12 @@ static void touch_select_type(KpUi *ui, int64_t leader)
+ 	select_locally(ui, result, n, 1, 1);
+ }
+
+-void kp_ui_map_touch_double(KpUi *ui, int32_t x, int32_t y, int subject)
++int kp_ui_map_touch_double(KpUi *ui, int32_t x, int32_t y, int subject)
+ {
+ 	KpGame *g = game(ui);
+ 	int64_t u = kp_unit_from_ref(g, subject), party[SLOTS];
+ 	int n = 0, selected = 0, transport = 0;
+-	if (!u || !visible(g, u, 1)) return;
++	if (u && !visible(g, u, 1)) return 0;
+ 	for (int i = 0; i < SLOTS; i++) {
+ 		int64_t member = kp_unit_from_ref(g, in(ui)->touch_prior[i]);
+ 		if (!member || !visible(g, member, 0)) continue;
+@@ -116,8 +116,11 @@ void kp_ui_map_touch_double(KpUi *ui, int32_t x, int32_t y, int subject)
+ 	} else if (n && kp_unit_get_owner(g, party[0]) == g->local_player) {
+ 		select_locally(ui, party, n, 0, 1);
+ 		kp_ui_hud_frame(ui);
+-		right_click_at(ui, x + in(ui)->screen_x, y + in(ui)->screen_y, u);
+-	} else {
++		return right_click_at(ui, x + in(ui)->screen_x, y + in(ui)->screen_y, u);
++	} else if (u) {
+ 		kp_ui_map_touch_select(ui, subject);
++	} else {
++		return 0;
+ 	}
++	return 1;
+ }
+diff --git a/native/kp_present/kp_phone_hud.h b/native/kp_present/kp_phone_hud.h
+index 4b83808..2247017 100644
+--- a/native/kp_present/kp_phone_hud.h
++++ b/native/kp_present/kp_phone_hud.h
+@@ -52,15 +52,17 @@ static void hud_minimap(KpCanvas *c, const KpUi *ui, PhoneBox dest)
+ 	if (!d->bitmap.pixels) return;
+ 	map = control_rect(&ui->controls[id]);
+ 	if (map.w <= 0 || map.h <= 0) return;
+-	/* Crop away the original switches above the map, retaining its PCX bezel. */
+-	frame.x = phone_max(0, map.x - 6);
+-	frame.y = phone_max(0, map.y - 5);
+-	frame.w = phone_min(d->bitmap.w, map.x + map.w + 6) - frame.x;
+-	frame.h = phone_min(d->bitmap.h, map.y + map.h + 4) - frame.y;
++	/* The map face is opaque. The surrounding strip uses only the original inner bezel. */
++	frame.x = phone_max(0, map.x - 3);
++	frame.y = phone_max(0, map.y - 3);
++	frame.w = phone_min(d->bitmap.w, map.x + map.w + 3) - frame.x;
++	frame.h = phone_min(d->bitmap.h, map.y + map.h + 3) - frame.y;
+ 	dest = phone_fit(dest, frame.w, frame.h);
+-	phone_blit(&c->canvas, &d->bitmap, frame, dest, 0);
++	PhoneBox face = scale_rect(map, frame, dest);
++	phone_blit(&c->canvas, &d->bitmap, frame, dest, 1);
++	phone_blit(&c->canvas, &d->bitmap, map, face, 0);
+ 	native = phone_box(d->left + map.x, d->top + map.y, map.w, map.h);
+-	phone_hud_hit(c, dialog, native, scale_rect(map, frame, dest));
++	phone_hud_hit(c, dialog, native, face);
+ }
+
+ static void hud_menu(KpCanvas *c, KpUi *ui, PhoneBox dest)
+@@ -70,11 +72,11 @@ static void hud_menu(KpCanvas *c, KpUi *ui, PhoneBox dest)
+ 	PhoneBox source, native;
+ 	if (dialog < 0 || (id = kp_ui_find_control(ui, dialog, 1)) < 0) return;
+ 	d = &ui->controls[dialog];
+-	source = phone_box(0, 0, d->bitmap.w, d->bitmap.h);
+-	if (source.w <= 0 || source.h <= 0) return;
+-	PhoneBox plate = phone_centre(dest, dest.w, phone_min(32, dest.h));
+-	phone_blit(&c->canvas, &d->bitmap, source, plate, 0);
+ 	const KpUiControl *button = &ui->controls[id];
++	source = control_rect(button);
++	if (!d->bitmap.pixels || source.w <= 0 || source.h <= 0) return;
++	PhoneBox plate = phone_fit(dest, source.w, source.h);
++	phone_blit(&c->canvas, &d->bitmap, source, plate, 1);
+ 	const uint8_t *label = button->text;
+ 	if (label && *label && (button->flags & KP_UI_CAPTION_PREFIX)) label++;
+ 	(void)phone_menu_label(label, plate.x, plate.y, plate.w, plate.h, 19, 0);
+@@ -298,8 +300,9 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ 	resource = phone_box(phone_max(safe.x, phone_min(mid - resource_w / 2, resource_right - resource_w)),
+ 		safe.y, resource_w, row);
+ 	face_w = phone_min(menu_width, phone_max(67, map * 59 / 100));
+-	face = phone_box(mini.x - gap - face_w, safe.y + row + gap, face_w, face_w);
+-	unit_width = phone_min(331, face.x - safe.x - gap);
++	face = landscape ? phone_box(mini.x - gap - face_w, safe.y + row + gap, face_w, face_w) :
++		phone_box(mini.x - face_w / 4, mini.y + mini.h + gap, face_w, face_w);
++	unit_width = phone_min(331, (landscape ? face.x : mini.x) - safe.x - gap);
+ 	unit = phone_box(safe.x, safe.y + row + gap, unit_width, phone_min(129, safe.h / 4));
+ 	messages_y = safe.y + safe.h - 3 * button - 2 * gap - 9;
+ 	if (ui->touch_placement && kp_scalar(ui->game, KP_PLACEMENT_ACTIVE) == 1) messages_y = safe.y + safe.h - 61;
+@@ -309,7 +312,7 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ 		int end = safe.y + safe.h - button / 3 - 10;
+ 		messages = phone_box(left, top, safe.x + safe.w - button - 12 - left, end - top);
+ 	} else {
+-		int top = phone_max(unit.y + unit.h, mini.y + mini.h) + 5;
++		int top = phone_max(unit.y + unit.h, face.y + face.h) + 5;
+ 		int width = phone_min(safe.w - 16, 610);
+ 		messages = phone_box(safe.x + (safe.w - width) / 2, top, width, messages_y - top);
+ 	}
+@@ -321,7 +324,10 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ 	kp_ui_canvas_begin(ui, &c->canvas);
+ 	kp_ui_canvas_game_view(ui, &c->canvas, 0, 0);
+ 	hud_minimap(c, ui, mini);
+-	hud_leaderboard(c, ui, mini);
++	PhoneBox leaderboard = mini;
++	if (!landscape && ui->portrait.control >= 0 && (ui->controls[ui->portrait.control].flags & KP_UI_VISIBLE))
++		leaderboard.h = face.y + face.h - mini.y;
++	hud_leaderboard(c, ui, leaderboard);
+ 	hud_menu(c, ui, menu);
+ 	hud_resources(c, ui, resource);
+ 	hud_unit(c, ui, unit);
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+index e360f6e..2cccae1 100644
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -47,8 +47,8 @@ typedef struct { int x, y, w, h; } PhoneBox;
+ typedef struct { PhoneBox hit; int control; } PhoneRow;
+ typedef struct {
+ 	int home, portrait, count, back, popup, list, row, spacing, list_y, nrows;
+-	int trim_y, trim_h;
+-	PhoneBox safe, window, custom[2];
++	int trim_y, trim_h, close;
++	PhoneBox safe, window, close_box, custom[2];
+ 	PhoneRow rows[6];
+ } PhoneLayout;
+
+@@ -194,12 +194,19 @@ find_popup:
+ 		const KpUiControl *d = &ui->controls[p->popup];
+ 		int dw = d->bitmap.w, dh = d->bitmap.h;
+ 		PhoneBox area = phone_centre(p->safe, p->safe.w - 12, p->safe.h - 12);
++		p->close = kp_ui_web_pause_close(ui, p->popup);
++		int side = phone_min(p->safe.w / 6, 76);
++		if (p->close >= 0) {
++			area.y += side + 8;
++			area.h -= side + 8;
++		}
+ 		if (p->popup == ui->modeless && dw == 264 && dh == 288) {
+ 			/* snd_dlg.bin: keep its two sliders and buttons, close the space left by the checkboxes. */
+ 			p->trim_y = 136;
+ 			p->trim_h = 132;
+ 		}
+ 		p->window = phone_fit(area, dw, dh - p->trim_h);
++		p->close_box = phone_box(p->window.x + p->window.w - side, p->window.y - side - 8, side, side);
+ 		if (!p->home && dw == 380 && dh == 251) {
+ 			p->list = kp_ui_find_control(ui, p->popup, 6);
+ 			p->row = kp_ui_list_row_height(ui, p->list);
+@@ -245,8 +252,16 @@ int kp_phone_point(const KpCanvas *canvas, KpUi *ui, int32_t *x, int32_t *y, int
+ 			return 1;
+ 		}
+ #endif
++		const KpUiControl *close = p.close >= 0 ? &ui->controls[p.close] : NULL;
++		if (close && phone_inside(p.close_box, *x, *y)) {
++			*x = d->left + (close->left + close->right) / 2;
++			*y = d->top + (close->top + close->bottom) / 2;
++			return 1;
++		}
+ 		*x = d->left + (*x - p.window.x) * d->bitmap.w / p.window.w;
+ 		*y = d->top + phone_popup_y(&p, (*y - p.window.y) * d->bitmap.w / p.window.w, 0);
++		if (close && *x >= d->left + close->left && *x <= d->left + close->right &&
++			*y >= d->top + close->top && *y <= d->top + close->bottom) *x = *y = -1;
+ 		if (d->bitmap.w == 360 && d->bitmap.h == 200 && *y - d->top >= 147 && *y - d->top < 200)
+ 			*y = d->top + 173;
+ 		if (p.row > 0 && *y - d->top >= 203 && *y - d->top < 247) *y = d->top + 224;
+@@ -549,7 +564,11 @@ static void phone_dialog(KpUiCanvas *out, KpUi *ui, const PhoneLayout *p, uint8_
+ 			else to[0] = from[sx];
+ 		}
+ 	}
+-	if (settings) phone_modeless_labels(ui, p->popup, w, p->trim_y, p->trim_h, -1);
++	if (settings) phone_modeless_labels(ui, p->popup, w, p->trim_y, p->trim_h, p->close);
++	if (p->close >= 0) {
++		const KpUiControl *close = &ui->controls[p->close];
++		(void)phone_web_label(ui, close, p->close_box, (const uint8_t *)"×", 12, 0);
++	}
+ }
+
+ #ifdef __EMSCRIPTEN__

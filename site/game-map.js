@@ -39,20 +39,14 @@ export function createRandomMap(layer, place, cleanText) {
   screen.hidden = true;
   layer.append(screen);
 
-  const picker = node('dialog', 'game-map-picker');
-  const pickerHeader = node('header', 'game-map-picker-header');
-  const pickerTitle = node('h2', '');
-  pickerTitle.id = 'game-map-picker-title';
-  picker.setAttribute('aria-labelledby', pickerTitle.id);
-  const close = button('×', 'game-map-picker-close');
-  close.setAttribute('aria-label', 'Close');
-  pickerHeader.append(pickerTitle, close);
-  const choices = node('div', 'game-map-picker-choices');
-  picker.append(pickerHeader, choices);
+  const picker = node('div', 'game-map-sheet');
+  picker.id = 'game-map-sheet';
+  picker.hidden = true;
+  picker.setAttribute('role', 'listbox');
   layer.append(picker);
 
   let visible = false, revision = -1, selected = -1, previousField = null;
-  let openField = null;
+  let openField = null, drag = null;
   const changes = [];
   const slots = new Map();
   const selectMap = value => changes.push((5 << 16) | (value + 1));
@@ -63,7 +57,8 @@ export function createRandomMap(layer, place, cleanText) {
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
-    changes.push(-1);
+    if (openField) closePicker();
+    else changes.push(-1);
   };
 
   function write(element, text) {
@@ -73,43 +68,96 @@ export function createRandomMap(layer, place, cleanText) {
   function closePicker() {
     if (!openField) return;
     openField.trigger.setAttribute('aria-expanded', 'false');
-    openField = null;
-    picker.close();
+    if (drag && openField.trigger.hasPointerCapture(drag.id)) openField.trigger.releasePointerCapture(drag.id);
+    drag = openField = null;
+    picker.hidden = true;
+  }
+
+  function chooseOption(index) {
+    if (!openField || index < 0 || index >= openField.options.length) return;
+    const field = openField;
+    closePicker();
+    if (index !== field.value) changes.push((field.id << 16) | (index + 1));
   }
 
   function renderChoices() {
     const field = openField;
-    write(pickerTitle, field.name);
-    choices.replaceChildren(...field.options.map((label, index) => {
+    picker.setAttribute('aria-label', field.name);
+    picker.replaceChildren(...field.options.map((label, index) => {
       const option = button(label, 'game-map-option');
-      if (index === field.value) option.setAttribute('aria-current', 'true');
-      option.onclick = () => {
-        changes.push((field.id << 16) | (index + 1));
-        closePicker();
-      };
+      option.dataset.index = index;
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', String(index === field.value));
+      option.onclick = () => chooseOption(index);
       return option;
     }));
   }
 
-  function openPicker(field) {
-    openField = field;
-    field.trigger.setAttribute('aria-expanded', 'true');
-    renderChoices();
-    picker.showModal();
-    const current = choices.children[field.value] || choices.firstElementChild;
-    current?.focus();
+  function positionPicker() {
+    const anchor = openField.trigger.getBoundingClientRect();
+    const frame = screen.getBoundingClientRect();
+    const margin = 6;
+    const lowerRoom = frame.bottom - anchor.bottom - margin * 2;
+    const upperRoom = anchor.top - frame.top - margin * 2;
+    const height = Math.min(295, picker.scrollHeight);
+    const below = lowerRoom >= height || lowerRoom >= upperRoom;
+    const width = Math.min(frame.width - 2 * margin, Math.max(anchor.width, 180));
+    picker.style.width = `${width}px`;
+    picker.style.left = `${Math.max(frame.left + margin, Math.min(anchor.right - width, frame.right - width - margin))}px`;
+    picker.style.maxHeight = `${Math.max(44, below ? lowerRoom : upperRoom)}px`;
+    picker.style.top = `${below ? anchor.bottom + margin : anchor.top - margin - picker.offsetHeight}px`;
   }
 
-  close.onclick = closePicker;
+  function openPicker(field) {
+    closePicker();
+    openField = field;
+    picker.hidden = false;
+    field.trigger.setAttribute('aria-expanded', 'true');
+    renderChoices();
+    positionPicker();
+    picker.children[field.value]?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function optionAt(x, y) {
+    const option = document.elementFromPoint(x, y)?.closest('.game-map-option');
+    return option?.parentElement === picker ? Number(option.dataset.index) : -1;
+  }
+
+  function trackOption(event) {
+    if (event.pointerId !== drag?.id) return;
+    const box = picker.getBoundingClientRect();
+    if (event.clientX >= box.left && event.clientX <= box.right) {
+      if (event.clientY > box.top && event.clientY < box.top + 16) picker.scrollTop -= 12;
+      if (event.clientY < box.bottom && event.clientY > box.bottom - 16) picker.scrollTop += 12;
+    }
+    const index = optionAt(event.clientX, event.clientY);
+    picker.children[drag.index]?.removeAttribute('data-tracked');
+    picker.children[index]?.setAttribute('data-tracked', '');
+    drag.index = index;
+  }
+
+  function releaseOption(event) {
+    if (event.pointerId !== drag?.id) return;
+    const {trigger} = openField;
+    const index = optionAt(event.clientX, event.clientY);
+    picker.children[drag.index]?.removeAttribute('data-tracked');
+    if (trigger.hasPointerCapture(event.pointerId)) trigger.releasePointerCapture(event.pointerId);
+    drag = null;
+    if (index >= 0) chooseOption(index);
+    else if (!trigger.contains(document.elementFromPoint(event.clientX, event.clientY))) closePicker();
+  }
+
+  window.addEventListener('resize', () => { if (openField) positionPicker(); });
+  document.addEventListener('pointerdown', event => {
+    if (openField && !picker.contains(event.target) && !openField.trigger.contains(event.target)) closePicker();
+  }, true);
   picker.onkeydown = event => {
-    event.stopPropagation();
     if (event.key !== 'Escape') return;
     event.preventDefault();
+    event.stopPropagation();
+    const trigger = openField?.trigger;
     closePicker();
-  };
-  picker.oncancel = event => {
-    event.preventDefault();
-    closePicker();
+    trigger?.focus();
   };
 
   return {
@@ -159,11 +207,30 @@ export function createRandomMap(layer, place, cleanText) {
         const row = node('div', 'game-map-field');
         const text = node('span', 'game-map-field-name');
         const trigger = button('', 'game-map-select');
-        trigger.setAttribute('aria-haspopup', 'dialog');
+        trigger.setAttribute('aria-haspopup', 'listbox');
+        trigger.setAttribute('aria-controls', picker.id);
         trigger.setAttribute('aria-expanded', 'false');
         row.append(text, trigger);
         field = {id, row, text, trigger};
-        trigger.onclick = () => openPicker(field);
+        trigger.onpointerdown = event => {
+          if (event.button !== 0 || drag) return;
+          if (openField === field) { closePicker(); return; }
+          openPicker(field);
+          drag = {id: event.pointerId, index: -1};
+          trigger.setPointerCapture(event.pointerId);
+        };
+        trigger.onpointermove = trackOption;
+        trigger.onpointerup = releaseOption;
+        trigger.onpointercancel = event => { if (event.pointerId === drag?.id) closePicker(); };
+        trigger.onlostpointercapture = event => { if (event.pointerId === drag?.id) closePicker(); };
+        trigger.onclick = event => {
+          if (event.detail) return;
+          if (openField === field) closePicker();
+          else {
+            openPicker(field);
+            picker.children[field.value]?.focus();
+          }
+        };
         slots.set(id, field);
       }
       const {row, text, trigger} = field;
@@ -185,7 +252,10 @@ export function createRandomMap(layer, place, cleanText) {
       field.options = names;
       write(trigger, names[value] || '');
       trigger.disabled = disabled;
-      if (openField === field && changed) renderChoices();
+      if (openField === field && changed) {
+        renderChoices();
+        positionPicker();
+      }
     },
     finish() {
       if (openField && (!visible || !openField.used || openField.trigger.disabled)) closePicker();

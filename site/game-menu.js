@@ -6,7 +6,7 @@ const labelStyles = [
   'hud resource', 'hud resource warning', 'hud unit', 'back-arrow',
   'positive', 'button single-line', 'pause-close',
   'hud log', 'hud notice',
-  'hud metadata', 'hud metadata healthy', 'hud metadata warning', 'hud metadata damaged', 'hud menu',
+  'hud metadata', 'hud metadata healthy', 'hud metadata warning', 'hud metadata damaged', 'hud menu', 'hud detail',
 ];
 const plainText = text => text.replace(/[\x01-\x08\x0b-\x1f]/g, '').trim();
 
@@ -127,10 +127,12 @@ export function createGameMenu(canvas) {
       if (style >= 6 && style <= 8) {
         const isUnit = style === 8;
         const usable = (panelWidth - 3) / Math.max(1, text.length * (isUnit ? 0.53 : 0.57));
-        size = Math.max(10, Math.min(isUnit ? 16 : 19, Math.floor(usable)));
+        size = Math.max(10, Math.min(isUnit ? 18 : 19, Math.floor(usable)));
       } else if (kind.startsWith('hud metadata')) {
-        size = Math.max(9, Math.min(13, Math.floor(cssHeight)));
+        size = Math.max(9, Math.min(14, Math.floor(cssHeight)));
         if (shieldAndHealth) size = Math.max(9, Math.min(size, Math.floor((panelWidth + 3) / (text.length * 0.49))));
+      } else if (kind === 'hud detail') {
+        size = Math.max(10, Math.min(14, Math.floor(cssHeight), Math.floor(panelWidth / (text.length * 0.51))));
       } else if (kind === 'hud menu') {
         size = Math.max(12, Math.min(17, Math.round(cssHeight * 0.54)));
       } else if (kind === 'button single-line') {

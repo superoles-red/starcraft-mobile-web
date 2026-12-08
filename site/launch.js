@@ -241,6 +241,18 @@ function currentChoice(engineName, maps) {
   return null;
 }
 
+// Recover a native capture if WebKit ends the contact without delivering its final SDL event.
+let lastContactEnd = -Infinity;
+for (const type of ['touchstart', 'touchend', 'touchcancel']) {
+  document.addEventListener(type, event => {
+    lastContactEnd = event.touches.length ? -Infinity : performance.now();
+  }, { capture: true, passive: true });
+}
+function endContacts() { lastContactEnd = performance.now(); }
+window.addEventListener('blur', endContacts);
+window.addEventListener('pagehide', endContacts);
+document.addEventListener('visibilitychange', () => { if (document.hidden) endContacts(); });
+
 async function launch(mission = '') {
   shell('Запуск игры…');
   const probe = document.createElement('canvas').getContext('webgl2');
@@ -267,6 +279,7 @@ async function launch(mission = '') {
   sessionStorage.removeItem('starcraft-mobile.game-files-notice');
   const config = {
     nativeMenu: true,
+    contactLost() { return Number.isFinite(lastContactEnd) && performance.now() - lastContactEnd >= 100; },
     hasMaps: Boolean(maps.length),
     hasSave: Boolean(progress.save),
     ...saveDetails(null, progress),
