@@ -1,4 +1,5 @@
 import { getLibrary, importLibrary } from './local-library.js';
+import { applyGameUpdate, createGameFiles, missionPattern, recoverImportedProgress, saveDetails, saveIdentity } from './game-files.js';
 
 const launcher = document.getElementById('launcher');
 const canvas = document.getElementById('canvas');
@@ -13,10 +14,10 @@ const packPath = 'generated/repack/';
 const params = new URLSearchParams(location.search);
 const localHost = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 const progressKey = 'starcraft-mobile.launcher';
-const missionPattern = /^(?:exp)?(terran|zerg|protoss)\/(?:\1\d{2}[a-z]?|bonus|tutorial)$/;
 const raceLabels = { terran: 'Терраны', zerg: 'Зерги', protoss: 'Протоссы' };
 let library;
 let registration;
+let menuFiles;
 let progress;
 try {
   progress = JSON.parse(localStorage.getItem(progressKey)) || {};
@@ -65,6 +66,12 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) checkUpdate();
 });
 
+navigator.serviceWorker?.addEventListener('message', event => {
+  if (event.data?.type === 'can-apply-update' && event.source?.scriptURL === new URL('./local-files.js', location.href).href) {
+    event.ports[0]?.postMessage(menuFiles?.canUpdate() === true);
+  }
+});
+
 function shell(message, allowImport = false) {
   launcher.hidden = false;
   status.textContent = message;
@@ -74,8 +81,9 @@ function shell(message, allowImport = false) {
   reopen.hidden = !allowImport || !library;
 }
 
-function reload({ openFiles = false, message = '' } = {}) {
+function reload({ openFiles = false, message = '', notice = '' } = {}) {
   if (message) sessionStorage.setItem('starcraft-mobile.launch-status', message);
+  if (notice) sessionStorage.setItem('starcraft-mobile.game-files-notice', notice);
   const url = new URL(location.href);
   url.searchParams.delete('mission');
   if (openFiles) url.searchParams.set('library', '1');
@@ -122,15 +130,54 @@ function readSafeArea() {
   };
 }
 
-function refreshSafeArea() {
+const standaloneMode = matchMedia('(display-mode: standalone)');
+let viewportFrame = 0;
+
+function refreshViewport() {
+  const installed = navigator.standalone === true || standaloneMode.matches;
+  document.documentElement.classList.toggle('installed-game', installed);
+  const view = window.visualViewport;
+  const currentSize = view?.scale === 1 && Math.abs(view.width - innerWidth) <= 1;
+  const visibleBottom = installed && currentSize ? Math.ceil(view.height + view.offsetTop) : 0;
+  const height = visibleBottom > 0 ? visibleBottom + 'px' : '';
+  if (canvas.style.getPropertyValue('--game-visible-bottom') !== height) {
+    canvas.style.setProperty('--game-visible-bottom', height);
+  }
+
   const config = window.Module?.kpLauncher;
   if (config) config.safeArea = readSafeArea();
 }
 
-for (const type of ['resize', 'orientationchange', 'pageshow']) {
-  window.addEventListener(type, refreshSafeArea);
+function queueViewportRefresh() {
+  if (viewportFrame) return;
+  viewportFrame = requestAnimationFrame(() => {
+    viewportFrame = 0;
+    refreshViewport();
+  });
 }
-window.visualViewport?.addEventListener('resize', refreshSafeArea);
+
+for (const type of ['resize', 'orientationchange', 'pageshow']) {
+  window.addEventListener(type, queueViewportRefresh);
+}
+for (const type of ['resize', 'scroll']) {
+  window.visualViewport?.addEventListener(type, queueViewportRefresh);
+}
+standaloneMode.addEventListener('change', queueViewportRefresh);
+refreshViewport();
+
+const viewportObserver = new ResizeObserver(([entry]) => {
+  queueViewportRefresh();
+  const { width, height } = entry.contentRect;
+  const ratio = devicePixelRatio;
+  // SDL reads the CSS canvas size from window resize. WebKit may apply the
+  // final dynamic viewport size after the native rotation event has fired.
+  if (!canvas.hidden && width > 0 && height > 0 &&
+      (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio))) {
+    window.dispatchEvent(new Event('resize'));
+  }
+});
+viewportObserver.observe(canvas);
+new ResizeObserver(queueViewportRefresh).observe(safeAreaProbe, { box: 'border-box' });
 
 async function readBytes(path) {
   const response = await fetch(path);
@@ -160,7 +207,8 @@ function currentChoice(engineName, maps) {
   const filename = engineName.split('/').at(-1);
   const map = maps.find(entry => entry.filename === filename);
   if (map) return { name: 'Случайная карта', mapName: map.name, filename };
-  if (/^launcher\.sc[mx]$/.test(filename) && progress.save?.mapName) return progress.save;
+  const saved = progress.save;
+  if (saved?.mapName && (saved.filename === filename || /^launcher\.sc[mx]$/.test(filename))) return saved;
   return null;
 }
 
@@ -184,19 +232,50 @@ async function launch(mission = '') {
   if (missionPattern.test(mission)) args.push('--mission', mission, '--play');
 
   let activeGame = null;
+  let atMenu = false;
+  const filesNotice = sessionStorage.getItem('starcraft-mobile.game-files-notice');
+  sessionStorage.removeItem('starcraft-mobile.game-files-notice');
   const config = {
     nativeMenu: true,
     hasMaps: Boolean(maps.length),
-    hasSave: Boolean(progress.save && (!progress.save.mapName || maps.some(map => map.name === progress.save.mapName))),
+    hasSave: Boolean(progress.save),
+    ...saveDetails(null, progress),
+    gameFilesNotice: filesNotice ? {message: filesNotice, confirm: false} : null,
     unlocked: progress.unlocked,
     completed: progress.completed,
     briefing: true,
     safeArea: readSafeArea(),
+    onPrefsReady(fs) {
+      try {
+        const next = recoverImportedProgress(fs, progress);
+        if (next !== progress) {
+          progress = next;
+          updateProgress();
+        }
+      } catch (error) {
+        console.error('Save import recovery:', error);
+      }
+      config.hasSave = Boolean(progress.save);
+      config.unlocked = progress.unlocked;
+      config.completed = progress.completed;
+      Object.assign(config, saveDetails(fs, progress));
+      const saveMap = progress.save?.mapName && mapFiles.find(map => map.name === progress.save.mapName);
+      if (saveMap && !progress.save.filename) {
+        // Saves from the former web menu used a fixed file name for random maps.
+        fs.writeFile('/data/maps/launcher' + saveMap.path.slice(-4), saveMap.data);
+      }
+    },
+    onSaveIdentity(profileId, sourceHash) {
+      config.saveIdentity = saveIdentity(profileId, sourceHash);
+    },
     onEvent(type, name, value, extra) {
+      if (type === 'menu') atMenu = true;
+      if (type === 'briefing' || type === 'playing' || type === 'loaded') atMenu = false;
       if (type === 'playing' || type === 'loaded') activeGame = currentChoice(name, maps);
       if (type === 'saved' && activeGame) {
-        progress.save = activeGame;
+        progress.save = {...activeGame, savedAt: Date.now()};
         config.hasSave = true;
+        Object.assign(config, saveDetails(window.Module.FS, progress));
         updateProgress();
       }
       if (type === 'save-error') console.error('Ошибка записи сохранения', name, value, extra);
@@ -205,6 +284,7 @@ async function launch(mission = '') {
         if (saved && activeGame && (activeGame.id ? activeGame.id === saved.id : activeGame.mapName === saved.mapName)) {
           delete progress.save;
           config.hasSave = false;
+          Object.assign(config, saveDetails(window.Module.FS, progress));
         }
         if (activeGame?.id && value === 3) {
           if (!progress.completed.includes(activeGame.id)) progress.completed.push(activeGame.id);
@@ -213,12 +293,15 @@ async function launch(mission = '') {
         activeGame = null;
         updateProgress();
       }
+      if (type === 'game-files') {
+        atMenu = true;
+        menuFiles?.action(name);
+      }
       if (type === 'exit') reload();
       if (type === 'library') reload({ openFiles: true });
       if (type === 'error') reload({ openFiles: true, message: extra || 'Не удалось запустить игру.' });
     },
   };
-  const saveMap = progress.save?.mapName && mapFiles.find(map => map.name === progress.save.mapName);
   window.Module = {
     canvas,
     arguments: args,
@@ -231,20 +314,30 @@ async function launch(mission = '') {
       fs.writeFile('/data/generated/web_sizes.txt', sizes);
       if (mapFiles.length) fs.mkdirTree('/data/maps');
       for (const map of mapFiles) fs.writeFile('/data/maps/' + map.filename, map.data, { canOwn: true });
-      if (saveMap && !progress.save.filename) {
-        // Saves from the former web menu used a fixed file name for random maps.
-        fs.writeFile('/data/maps/launcher' + saveMap.path.slice(-4), saveMap.data, { canOwn: true });
-      }
     }],
     onRuntimeInitialized() {
       launcher.hidden = true;
       canvas.hidden = false;
       canvas.focus({ preventScroll: true });
+      refreshViewport();
     },
     onAbort: reason => reload({ openFiles: true, message: 'Движок остановился: ' + reason }),
     print: console.log,
     printErr: console.error,
   };
+  menuFiles = createGameFiles({
+    module: window.Module,
+    getProgress: () => progress,
+    ready: () => atMenu,
+    update: async () => {
+      if (!navigator.onLine) return 'Update unavailable.';
+      if (!registration) await enableWorker();
+      await config._commit;
+      return applyGameUpdate(registration, reload);
+    },
+    replaceZip: () => reload({openFiles: true}),
+    reload,
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && activeGame) config.saveRequested = true;
   });
@@ -254,7 +347,11 @@ async function launch(mission = '') {
   document.head.append(script);
 }
 
-canvas.addEventListener('contextmenu', event => event.preventDefault());
+// SDL consumes Pointer Events. Cancel the browser's legacy touch gesture
+// and selection defaults on the game surface only.
+for (const type of ['touchstart', 'contextmenu', 'selectstart', 'dragstart']) {
+  canvas.addEventListener(type, event => event.preventDefault(), { passive: false });
+}
 window.addEventListener('keydown', event => {
   if (canvas.hidden || event.metaKey || event.getModifierState('AltGraph')) return;
   if (/^F([1-9]|10)$/.test(event.key) || ((event.ctrlKey || event.altKey) && /^[a-z\d]$/i.test(event.key))) event.preventDefault();

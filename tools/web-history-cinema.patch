@@ -1,0 +1,15 @@
+diff --git a/native/kp_app/sdl/kp_app_cine.c b/native/kp_app/sdl/kp_app_cine.c
+index efaffd8..e03a7e6 100644
+--- a/native/kp_app/sdl/kp_app_cine.c
++++ b/native/kp_app/sdl/kp_app_cine.c
+@@ -242,8 +242,8 @@ static int fetch_poll(KpApp *a, const KpCineClip *clip, const char *name, KpCine
+ 		fetch_drop(a);
+ 		return -1;
+ 	}
+-	data = kp_fetch_take(a->cine.fetch, &size);
+-	fetch_drop(a);
++	data = kp_fetch_take(a->cine.fetch, &size); /* consumes the finished request */
++	a->cine.fetch = NULL;
+ 	if (!data || size != a->cine.fetch_size) {
+ 		free(data);
+ 		snprintf(err->msg, sizeof err->msg, "cinematics: %s: %lu bytes came, not %u", name, (unsigned long)size,

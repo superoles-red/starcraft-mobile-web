@@ -1,0 +1,365 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index de4cbaf..7a05def 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -144,6 +144,8 @@ EM_JS(int, launcher_known, (const char *key), {
+ 
+ EM_JS(int, launcher_shuffle, (void), { return Math.random() * 0x100000000 | 0; })
+ 
++EM_JS(int, launcher_touch, (void), { return matchMedia("(hover: none), (pointer: coarse)").matches; })
++
+ /* Keep the game's own episode rows, labels, cinematics and branching. Browser progress uses directory
+  * names, so resolve it against the loaded campaign tables, without creating a login or editing a character. */
+ static void launcher_history(KpFlow *f)
+@@ -3596,6 +3598,13 @@ static void score_next(KpFlow *f)
+ enum { THEN_NONE, THEN_MISSION, THEN_MENUS, THEN_NEXT, THEN_EPILOG, THEN_TITLE };
+ /* View Intro's and the first start's: Blizzard's logo, then the Brood War intro */
+ static const int INTRO[2] = { KP_APP_CINE_LOGO, KP_APP_CINE_EXPANSION_INTRO };
++#ifdef __EMSCRIPTEN__
++static const int LAUNCHER_MOVIES[KP_UI_LAUNCHER_MOVIE_COUNT] = {
++	[KP_UI_LAUNCHER_MOVIE_STARCRAFT] = 1, /* starintr */
++	[KP_UI_LAUNCHER_MOVIE_BROOD_WAR] = KP_APP_CINE_EXPANSION_INTRO,
++	[KP_UI_LAUNCHER_MOVIE_LOGO] = KP_APP_CINE_LOGO
++};
++#endif
+ 
+ static void cine_continue(KpFlow *f)
+ {
+@@ -3911,6 +3920,22 @@ static void glue_frame(KpFlow *f)
+ 	sounds(f);
+ 	video_options(f);
+ 	if (committed_options(f) | ev.profile_changed) f->host.save_profile(f->host.ctx); /* once a frame */
++#ifdef __EMSCRIPTEN__
++	if (f->launcher && f->ui->launcher_file) {
++		static const char *const ACTIONS[] = {
++			[KP_UI_LAUNCHER_FILE_EXPORT] = "export-save",
++			[KP_UI_LAUNCHER_FILE_IMPORT] = "import-save",
++			[KP_UI_LAUNCHER_FILE_UPDATE] = "force-update",
++			[KP_UI_LAUNCHER_FILE_REPLACE] = "replace-zip",
++			[KP_UI_LAUNCHER_FILE_SOURCE] = "source-code",
++			[KP_UI_LAUNCHER_FILE_CONFIRM_IMPORT] = "confirm-import",
++			[KP_UI_LAUNCHER_FILE_CANCEL_IMPORT] = "cancel-import"
++		};
++		unsigned action = f->ui->launcher_file;
++		f->ui->launcher_file = 0;
++		if (action < sizeof ACTIONS / sizeof ACTIONS[0]) launcher_event("game-files", ACTIONS[action], 0, "");
++	}
++#endif
+ 	switch (ev.kind) {
+ 	case KP_GLUE_AWAKE: /* the glue's Sleep after a game: what its end leads to */
+ 		if (f->after_score && f->session && f->session->g) { /* the game's state the score reads stands */
+@@ -3940,6 +3965,12 @@ static void glue_frame(KpFlow *f)
+ 		else start_glue_game(f, ev.mission, ev.state);
+ 		break;
+ 	case KP_GLUE_INTRO: /* View Intro (mode 0) */
++#ifdef __EMSCRIPTEN__
++		if (f->launcher && f->ui->launcher_movie < KP_UI_LAUNCHER_MOVIE_COUNT) {
++			cine_then(f, LAUNCHER_MOVIES + f->ui->launcher_movie, 1, 0, THEN_MENUS, 0, KP_GLUE_MAIN);
++			break;
++		}
++#endif
+ 		cine_then(f, INTRO, 2, 0, THEN_MENUS, 0, KP_GLUE_MAIN);
+ 		break;
+ 	case KP_GLUE_LANGUAGE: /* the frame ends with this interface, the next starts over (start_over) */
+@@ -4712,8 +4743,10 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
+ 			f->ui->map_shuffle = (uint32_t)launcher_shuffle();
+ 			f->ui->import_file = NULL; /* only the maps mounted by the host */
+ 			launcher_history(f);
+-			f->glue.cinematics = f->host.cine_has(f->host.ctx, KP_APP_CINE_LOGO)
+-				|| f->host.cine_has(f->host.ctx, KP_APP_CINE_EXPANSION_INTRO);
++			f->ui->launcher_touch = (uint8_t)launcher_touch();
++			for (int i = 0; i < KP_UI_LAUNCHER_MOVIE_COUNT; i++)
++				if (f->host.cine_has(f->host.ctx, LAUNCHER_MOVIES[i])) f->ui->launcher_movies |= (uint8_t)(1u << i);
++			f->glue.cinematics = f->ui->launcher_movies != 0;
+ 			kp_glue_menus(&f->glue, KP_GLUE_MAIN);
+ 			launcher_event("menu", "", 0, "");
+ 			return 0;
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index 72d1e1a..93ac55f 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -907,6 +907,19 @@ typedef struct {
+ enum { KP_UI_MENU_NONE, KP_UI_MENU_STATE, KP_UI_MENU_EXIT, KP_UI_MENU_INTRO, KP_UI_MENU_CREDITS, KP_UI_MENU_MISSION,
+ 	KP_UI_MENU_CINEMATIC, KP_UI_MENU_LOAD_SAVE, KP_UI_MENU_LANGUAGE, KP_UI_MENU_REPLAY, KP_UI_MENU_CUSTOM,
+ 	KP_UI_MENU_NETWORK };
++enum {
++	KP_UI_LAUNCHER_HOME, KP_UI_LAUNCHER_CAMPAIGN, KP_UI_LAUNCHER_OPTIONS,
++	KP_UI_LAUNCHER_HISTORY, KP_UI_LAUNCHER_FILES
++};
++enum {
++	KP_UI_LAUNCHER_FILE_EXPORT = 1, KP_UI_LAUNCHER_FILE_IMPORT, KP_UI_LAUNCHER_FILE_UPDATE,
++	KP_UI_LAUNCHER_FILE_REPLACE, KP_UI_LAUNCHER_FILE_SOURCE, KP_UI_LAUNCHER_FILE_CONFIRM_IMPORT,
++	KP_UI_LAUNCHER_FILE_CANCEL_IMPORT
++};
++enum {
++	KP_UI_LAUNCHER_MOVIE_STARCRAFT, KP_UI_LAUNCHER_MOVIE_BROOD_WAR, KP_UI_LAUNCHER_MOVIE_LOGO,
++	KP_UI_LAUNCHER_MOVIE_COUNT
++};
+ #define KP_UI_MAP_ENTRIES 254
+ #define KP_UI_MAP_FILE 128   /* an entry's file name, UTF-8 (the original's names below 32 bytes) */
+ #define KP_UI_MAP_NAME 132    /* a replay header's map name, a map's title: UTF-8 (32 bytes of the map's encoding) */
+@@ -1598,7 +1611,9 @@ struct KpUi {
+ 	                                       * forgotten at a new game's console, kp_ui_hud_create) */
+ 	uint8_t result_kind;             /* the result it shows (KP_EVENT_GAME_RESULT's a) */
+ 	uint8_t slot_available, maps_available; /* the single-slot host's resume and local maps */
+-	uint8_t launcher_panel;         /* 0 main actions, 1 options */
++	uint8_t launcher_panel, launcher_touch;
++	uint8_t launcher_file;         /* requests picked up by the host without closing the menu */
++	uint8_t launcher_movies, launcher_movie; /* available mask and selected History entry */
+ 	uint8_t launcher_missions[256]; /* 0 locked, 1 available, 2 completed, by campaign mission id */
+ 	uint32_t episode_progress[6];          /* that host's highest known mapdata index per campaign */
+ 	uint32_t map_shuffle;                  /* an independent initial map choice, outside the simulation */
+diff --git a/native/kp_core/src/ui/kp_ui_flc.c b/native/kp_core/src/ui/kp_ui_flc.c
+index df07d13..2ed891d 100644
+--- a/native/kp_core/src/ui/kp_ui_flc.c
++++ b/native/kp_core/src/ui/kp_ui_flc.c
+@@ -123,8 +123,8 @@ static int hovered_on_screen(KpUi *ui, KpUiControl *c)
+ 	/* DrawFlcButton 0x4c8150: the screen's cursor (0x6d3154) against the response rectangle, the parent's offset not
+ 	 * taken as UpdateFlcButtonHover takes it */
+ 	int16_t *r = response(c);
+-	return (c->flags & KP_UI_HOVER) && ui->mouse_x >= r[0] && ui->mouse_x <= r[2] && ui->mouse_y >= r[1]
+-		&& ui->mouse_y <= r[3];
++	return !ui->launcher_touch && (c->flags & KP_UI_HOVER) && ui->mouse_x >= r[0] && ui->mouse_x <= r[2]
++		&& ui->mouse_y >= r[1] && ui->mouse_y <= r[3];
+ }
+ 
+ static void draw_overlay(KpUi *ui, KpUiControl *c, KpUiFlcClip *f, int32_t x, int32_t y, const int16_t clip[4])
+@@ -269,8 +269,8 @@ static void hover_fade(KpUi *ui, KpUiControl *c)
+ 	KpUiControl *d = &ui->controls[c->parent];
+ 	int16_t *r = response(c);
+ 	int32_t mx = (int16_t)(ui->mouse_x - d->left), my = (int16_t)(ui->mouse_y - d->top), k;
+-	int hover = ui->open == c->parent && (c->flags & KP_UI_HOVER) && mx >= r[0] && mx <= r[2] && my >= r[1]
+-		&& my <= r[3];
++	int hover = !ui->launcher_touch && ui->open == c->parent && (c->flags & KP_UI_HOVER) &&
++		mx >= r[0] && mx <= r[2] && my >= r[1] && my <= r[3];
+ 	if (hover) {
+ 		if (c->glow < FULL_LEVEL) c->glow = (int16_t)(c->glow + FADE_STEP < FULL_LEVEL ? c->glow + FADE_STEP : FULL_LEVEL);
+ 	} else if (c->glow > 0) {
+@@ -412,7 +412,7 @@ static int user_event(KpUi *ui, KpUiControl *c, KpUiEvent *e, int text)
+ 		c->flags &= ~(KP_UI_PRESSED | KP_UI_HOVER);
+ 		return fallback(ui, c, e);
+ 	case KP_UI_MOUSE_ENTER:
+-		kp_ui_ui_sound(ui, SOUND_OVER);
++		if (!ui->launcher_touch) kp_ui_ui_sound(ui, SOUND_OVER);
+ 		return 1;
+ 	case KP_UI_POST_LOAD:
+ 		if (text) {
+diff --git a/native/kp_core/src/ui/kp_ui_menus.c b/native/kp_core/src/ui/kp_ui_menus.c
+index f4f1549..8ece61d 100644
+--- a/native/kp_core/src/ui/kp_ui_menus.c
++++ b/native/kp_core/src/ui/kp_ui_menus.c
+@@ -118,7 +118,6 @@
+ #define R_WEB_CONTINUE 100
+ #define R_WEB_RANDOM 101
+ #define R_WEB_CAMPAIGN 102
+-#define R_WEB_FILES 103
+ #define LIST_COPY_TEXT 0x10
+ #define ID_EPISODE_FIRST 6      /* 6..8: the episode buttons */
+ 
+@@ -654,7 +653,6 @@ static void main_done(KpUi *ui, int32_t r)
+ 	if (r == R_WEB_CONTINUE) screen_ended(ui, STATE_MAIN, KP_UI_MENU_LOAD_SAVE);
+ 	else if (r == R_WEB_RANDOM) screen_ended(ui, STATE_PLAY_CUSTOM, KP_UI_MENU_STATE);
+ 	else if (r == R_WEB_CAMPAIGN) screen_ended(ui, m->expansion ? STATE_EXP_CAMPAIGN : STATE_CAMPAIGN, KP_UI_MENU_STATE);
+-	else if (r == R_WEB_FILES) screen_ended(ui, STATE_MAIN, KP_UI_MENU_EXIT);
+ 	else if (u > 0xfff0) screen_ended(ui, STATE_MAIN, KP_UI_MENU_STATE);
+ 	else if (u == 0xfff0) screen_ended(ui, m->state, KP_UI_MENU_STATE);
+ 	else if (r == R_EXIT) screen_ended(ui, m->state, KP_UI_MENU_EXIT);
+@@ -846,21 +844,34 @@ static void hide_unsupported_labels(KpUi *ui, int32_t dialog, const int16_t *ids
+ 	}
+ }
+ 
+-/* Reuse the existing menu's controls and animated decorations. Labels and actions are arranged by the web host. */
+-static void launcher_panel(KpUi *ui, int32_t dialog, int settings)
++#include "kp_ui_web_continue.h"
++
++/* The main dialog's live animations keep their native controls, even while
++ * a submenu has fewer actions. Missing labels make those controls inert. */
++static void launcher_panel(KpUi *ui, int32_t dialog, int panel)
+ {
+ 	static const int16_t IDS[] = { 2, 3, 4, 5, 8, 9 };
+-	static const char *const MAIN[] = { "Continue", "StarCraft", "Brood War", "Random Map", "Options", NULL };
+-	static const char *const SETTINGS[] = { "Back", "Sound", "View Intro", "Show Credits", "Game Files", "Video" };
+-	const char *const *labels = settings ? SETTINGS : MAIN;
++	static const char *const LABELS[][6] = {
++		[KP_UI_LAUNCHER_HOME] = { "Continue", "Campaign", "Random Map", "Options" },
++		[KP_UI_LAUNCHER_CAMPAIGN] = { NULL, "StarCraft", "Brood War", "Back" },
++		[KP_UI_LAUNCHER_OPTIONS] = { NULL, "Sound", "History", "Game Files", "Back" },
++		[KP_UI_LAUNCHER_HISTORY] = { NULL, "View StarCraft Intro", "View Brood War Intro",
++			"Blizzard Logo", "Show Credits", "Back" },
++		[KP_UI_LAUNCHER_FILES] = { "Export Save", "Import Save", "Update Game",
++			"Replace Game ZIP", "Source Code", "Back" }
++	};
+ 	int k;
+-	ui->launcher_panel = (uint8_t)settings;
++	ui->launcher_panel = (uint8_t)panel;
+ 	for (k = 0; k < (int)(sizeof IDS / sizeof IDS[0]); k++) {
+ 		int32_t c = kp_ui_find_control(ui, dialog, IDS[k]);
+-		const char *label = !settings && IDS[k] == 2 && !ui->slot_available ? NULL : labels[k];
++		const char *label = LABELS[panel][k];
+ 		if (c < 0) continue;
++		if (panel == KP_UI_LAUNCHER_HOME && IDS[k] == 2 && !ui->slot_available) label = NULL;
++		if (panel == KP_UI_LAUNCHER_HISTORY && k >= 1 && k <= KP_UI_LAUNCHER_MOVIE_COUNT &&
++			!(ui->launcher_movies & (1u << (k - 1)))) label = NULL;
+ 		kp_ui_set_control_text(ui, c, (const uint8_t *)label);
+-		kp_ui_set_enabled(ui, c, label != NULL && (settings || IDS[k] != 5 || ui->maps_available));
++		kp_ui_set_enabled(ui, c, label != NULL &&
++			(panel != KP_UI_LAUNCHER_HOME || IDS[k] != 4 || ui->maps_available));
+ 	}
+ 	kp_ui_mark_dirty(ui, dialog);
+ }
+@@ -868,39 +879,58 @@ static void launcher_panel(KpUi *ui, int32_t dialog, int settings)
+ static int launcher_button(KpUi *ui, int32_t dialog, int result)
+ {
+ 	KpUiMenus *m = mn(ui);
+-	if (ui->launcher_panel) {
+-		switch (result) {
+-		case 2: launcher_panel(ui, dialog, 0); return 1;
+-		case 3: kp_ui_options_dialog(ui, KP_UI_OPTIONS_SOUND); return 1;
+-		case 4: ui->result = R_INTRO; break;
+-		case 5: ui->result = R_CREDITS; break;
+-		case 8: ui->result = R_WEB_FILES; break;
+-		case 9: kp_ui_options_dialog(ui, KP_UI_OPTIONS_VIDEO); return 1;
+-		default: return 1;
+-		}
+-	} else {
+-		switch (result) {
+-		case 2:
+-			if (!ui->slot_available) return 1;
+-			ui->result = R_WEB_CONTINUE;
+-			break;
+-		case 3: case 4:
+-			m->expansion = result == 4;
+-			m->multiplayer = 0;
+-			ui->result = R_WEB_CAMPAIGN;
+-			break;
+-		case 5:
+-			if (!ui->maps_available) return 1;
++	int target = -1;
++	switch (ui->launcher_panel) {
++	case KP_UI_LAUNCHER_HOME:
++		if (result == 2 && ui->slot_available) return launcher_continue(ui, dialog);
++		if (result == 3) target = KP_UI_LAUNCHER_CAMPAIGN;
++		if (result == 5) target = KP_UI_LAUNCHER_OPTIONS;
++		if (result == 4 && ui->maps_available) {
+ 			m->expansion = 1;
+ 			m->multiplayer = 0;
+ 			m->create.visited = 0;
+ 			ui->result = R_WEB_RANDOM;
+-			break;
+-		case 8: launcher_panel(ui, dialog, 1); return 1;
+-		default: return 1;
++			kp_ui_glue_slide_out(ui, dialog);
+ 		}
++		break;
++	case KP_UI_LAUNCHER_CAMPAIGN:
++		if (result == 5) target = KP_UI_LAUNCHER_HOME;
++		if (result == 3 || result == 4) {
++			m->expansion = result == 4;
++			m->multiplayer = 0;
++			ui->result = R_WEB_CAMPAIGN;
++			kp_ui_glue_slide_out(ui, dialog);
++		}
++		break;
++	case KP_UI_LAUNCHER_OPTIONS:
++		if (result == 3) kp_ui_options_dialog(ui, KP_UI_OPTIONS_SOUND);
++		if (result == 4) target = KP_UI_LAUNCHER_HISTORY;
++		if (result == 5) target = KP_UI_LAUNCHER_FILES;
++		if (result == 8) target = KP_UI_LAUNCHER_HOME;
++		break;
++	case KP_UI_LAUNCHER_HISTORY:
++		if (result == 9) target = KP_UI_LAUNCHER_OPTIONS;
++		if (result >= 3 && result <= 5 && (ui->launcher_movies & (1u << (result - 3)))) {
++			ui->launcher_movie = (uint8_t)(result - 3);
++			ui->result = R_INTRO;
++			kp_ui_glue_slide_out(ui, dialog);
++		} else if (result == 8) {
++			ui->result = R_CREDITS;
++			kp_ui_glue_slide_out(ui, dialog);
++		}
++		break;
++	case KP_UI_LAUNCHER_FILES:
++		switch (result) {
++		case 2: ui->launcher_file = KP_UI_LAUNCHER_FILE_EXPORT; break;
++		case 3: ui->launcher_file = KP_UI_LAUNCHER_FILE_IMPORT; break;
++		case 4: ui->launcher_file = KP_UI_LAUNCHER_FILE_UPDATE; break;
++		case 5: ui->launcher_file = KP_UI_LAUNCHER_FILE_REPLACE; break;
++		case 8: ui->launcher_file = KP_UI_LAUNCHER_FILE_SOURCE; break;
++		case 9: target = KP_UI_LAUNCHER_OPTIONS; break;
++		}
++		break;
+ 	}
+-	kp_ui_glue_slide_out(ui, dialog);
++	if (target >= 0) launcher_panel(ui, dialog, target);
+ 	return 1;
+ }
+ 
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+index 731af53..abded7a 100644
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -88,7 +88,7 @@ static int phone_map_layout(KpUi *ui, PhoneLayout *p)
+ 
+ static int phone_layout(const KpCanvas *c, KpUi *ui, PhoneLayout *p)
+ {
+-	static const int home[] = { 2, 3, 4, 5, 8 }, options[] = { 3, 9, 4, 5, 8, 2 };
++	static const int home[] = { 2, 3, 4, 5, 8, 9 };
+ 	static const int original[] = { 7, 8, 6, 9 }, expansion[] = { 6, 7, 8, 9 };
+ 	int k, m = ui->menus.state, screen = ui->menus.screen;
+ 	const int *ids;
+@@ -106,13 +106,12 @@ static int phone_layout(const KpCanvas *c, KpUi *ui, PhoneLayout *p)
+ 	p->safe = phone_box(x, y, w, h);
+ 	p->portrait = h > w;
+ 	if (m == 11) return phone_map_layout(ui, p);
+-	ids = p->home ? (ui->launcher_panel ? options : home) : (m == 6 ? original : expansion);
+-	n = p->home ? (ui->launcher_panel ? 6 : 5) : 4;
++	ids = p->home ? home : (m == 6 ? original : expansion);
++	n = p->home ? (int)(sizeof home / sizeof home[0]) : 4;
+ 	for (k = 0; k < n; k++) {
+ 		int i = kp_ui_find_control(ui, screen, (int16_t)ids[k]);
+ 		if (i < 0) continue;
+-		if (p->home && !(ui->controls[i].flags & KP_UI_VISIBLE)) continue;
+-		if (p->home && !ui->launcher_panel && ids[k] == 2 && (ui->controls[i].flags & KP_UI_DISABLED)) continue;
++		if (p->home && (!(ui->controls[i].flags & KP_UI_VISIBLE) || !ui->controls[i].text)) continue;
+ 		p->rows[p->count++].control = i;
+ 	}
+ 	if (p->home) {
+@@ -259,6 +258,11 @@ static PhoneBox phone_ink(const KpUiSurface *s, int h)
+ 	return phone_box(left, top, right - left + 1, bottom - top + 1);
+ }
+ 
++static int phone_control_highlight(const KpUi *ui, const KpUiControl *c)
++{
++	return (c->flags & KP_UI_PRESSED) || (!ui->launcher_touch && (c->flags & KP_UI_HOVER));
++}
++
+ static void phone_label(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox slot, int race, int portrait)
+ {
+ 	static const int16_t clip[4] = { 0, 0, 639, 95 };
+@@ -274,6 +278,9 @@ static void phone_label(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox slot
+ 	c->extra[3] = 95;
+ 	c->text_format = KP_TEXT_CENTRE | KP_TEXT_VCENTRE;
+ 	if (!race) c->flags &= ~KP_UI_HOTKEY_PREFIX;
++	if (ui->launcher_touch) c->glow = phone_control_highlight(ui, &saved) ? 100 : 0;
++	if (ui->launcher_panel == KP_UI_LAUNCHER_HOME && c->id == 2 && c->parent == ui->menus.screen &&
++		!race && !strcmp((const char *)c->text, "Continue")) c->glow = 100;
+ 	kp_ui_flc_draw_button(ui, c, 0, 0, clip);
+ 	*c = saved;
+ 	ink = phone_ink(surface, 96);
+@@ -340,7 +347,7 @@ static void phone_animation(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox
+ 	target = phone_fit(slot, bounds.w, bounds.h);
+ 	/* Keep the hover animation's extra extent. Its transform follows the
+ 	 * stationary disk instead of moving the figure as hover changes. */
+-	if (c->flags & KP_UI_HOVER) {
++	if (!ui->launcher_touch && (c->flags & KP_UI_HOVER)) {
+ 		int l = phone_min(left, c->left), t = phone_min(top, c->top);
+ 		int r = phone_max(right, phone_min(640, c->right + 1)), b = phone_max(bottom, phone_min(480, c->bottom + 1));
+ 		target.x -= (left - l) * target.w / bounds.w;
+@@ -475,7 +482,7 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 		if (p.home || p.custom[0].w || k == 3) {
+ 			const uint8_t *label = control->text;
+ 			if (p.custom[0].w && label && *label && (control->flags & KP_UI_HOTKEY_PREFIX)) control->text++;
+-			phone_panel(out, hit, (control->flags & KP_UI_HOVER) != 0, line, light, fill);
++			phone_panel(out, hit, phone_control_highlight(ui, control), line, light, fill);
+ 			phone_label(ui, out, control, hit, 0, p.portrait);
+ 			control->text = label;
+ 		} else {

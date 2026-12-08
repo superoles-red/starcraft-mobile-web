@@ -14,6 +14,9 @@ html:has(#canvas:not([hidden])),
 body:has(#canvas:not([hidden])) {
   overflow: hidden;
   overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 #canvas {
@@ -25,6 +28,20 @@ body:has(#canvas:not([hidden])) {
   display: block;
   outline: none;
   touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* A Home Screen app has no browser toolbar. A short dynamic viewport during
+   a portrait launch or rotation should never shorten the drawable. */
+@media (orientation: portrait) {
+  .installed-game #canvas {
+    height: max(100%, 100vh, var(--game-visible-bottom, 0px));
+    height: max(100%, 100lvh, 100dvh, var(--game-visible-bottom, 0px));
+  }
 }
 
 #launcher {

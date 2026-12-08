@@ -1,0 +1,29 @@
+diff --git a/native/kp_app/sdl/kp_app_main.c b/native/kp_app/sdl/kp_app_main.c
+--- a/native/kp_app/sdl/kp_app_main.c
++++ b/native/kp_app/sdl/kp_app_main.c
+@@ -328,6 +328,12 @@
+ 	KpApp *a = &m->app;
+ 	system_locales(&a->flags);
+ 	if (kp_app_res_open(a, m->error, sizeof m->error) != 0 || kp_app_load_data(a, m->error, sizeof m->error) != 0) return -1;
++#ifdef __EMSCRIPTEN__
++	EM_ASM({
++		const l = Module.kpLauncher;
++		if (l && l.onSaveIdentity) l.onSaveIdentity(UTF8ToString($0), HEAPU8.slice($1, $1 + 32));
++	}, a->identity.profile_id, a->identity.source_hash);
++#endif
+ 	kp_audio_init(&a->audio);
+ 	kp_app_cine_open(a);
+ 	return 0;
+@@ -583,6 +589,12 @@
+ 		Module.kp_synced = 0;
+ 		FS.syncfs(true, function(err) {
+ 			if (err && Module.kpLauncher) Module.kpLauncher._prefError = err;
++			try {
++				if (!err && Module.kpLauncher && Module.kpLauncher.onPrefsReady)
++					Module.kpLauncher.onPrefsReady(FS);
++			} catch (prefsError) {
++				console.error('prefs: ' + prefsError);
++			}
+ 			Module.kp_synced = 1;
+ 			if (err) console.error('syncfs: ' + err);
+ 		});

@@ -1,0 +1,492 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -141,6 +141,68 @@
+ 	const l = Module.kpLauncher;
+ 	return (l.completed || []).includes(name) ? 2 : (l.unlocked || []).includes(name) ? 1 : 0;
+ })
++
++EM_JS(void, launcher_string, (const char *key, char *out, int size), {
++	const text = String(Module.kpLauncher[UTF8ToString(key)] || "").replace(/[^ -~]/g, "");
++	stringToUTF8(text, out, size);
++})
++
++static void launcher_save_details(KpFlow *f)
++{
++	const KpCampaign *campaign = &f->data->campaign;
++	KpUi *ui = f->ui;
++	char mission[64];
++	launcher_string("saveTitle", ui->launcher_save_caption, sizeof ui->launcher_save_caption);
++	launcher_string("saveTime", ui->launcher_save_time, sizeof ui->launcher_save_time);
++	launcher_string("saveMission", mission, sizeof mission);
++	if (!ui->launcher_save_caption[0]) {
++		snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s", "Last saved game");
++	}
++	if (!mission[0]) return;
++	for (int i = 0; i < campaign->table_count; i++) {
++		const KpCampaignTable *table = &campaign->tables[i];
++		for (int j = 0; j < table->count; j++) {
++			const KpCampaignRow *row = &table->rows[j];
++			char key[64], title[100];
++			const uint8_t *label;
++			size_t n = 0;
++			if (!row->label || !row->mission || row->cinematic ||
++				!kp_campaign_mission_name(campaign, row->mission, key, sizeof key) || strcmp(key, mission)) continue;
++			label = kp_ui_tbl(ui, KP_UI_GLUHIST, row->label);
++			for (; *label && n + 1 < sizeof title; label++)
++				if (*label >= 32 && *label <= 126) title[n++] = (char)*label;
++			title[n] = 0;
++			if (n) snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s\n%s",
++				table->expansion ? "Brood War" : "StarCraft", title);
++			return;
++		}
++	}
++}
++
++EM_JS(int, launcher_take_notice, (char *out, int size), {
++	const config = Module.kpLauncher;
++	const notice = config.gameFilesNotice;
++	if (!notice) return 0;
++	delete config.gameFilesNotice;
++	stringToUTF8(String(notice.message || "").replace(/[^ -~]/g, " "), out, size);
++	return notice.confirm ? 2 : 1;
++})
++
++static void launcher_import_answer(KpUi *ui, int32_t result)
++{
++	ui->launcher_file = result == 1 ? KP_UI_LAUNCHER_FILE_CONFIRM_IMPORT : KP_UI_LAUNCHER_FILE_CANCEL_IMPORT;
++}
++
++static void launcher_file_notice(KpUi *ui)
++{
++	char message[KP_UI_POPUP_TEXT];
++	int notice;
++	if (ui->menus.state != KP_GLUE_MAIN || ui->menus.screen < 0 || ui->menus.screen != kp_ui_glue_screen(ui)
++		|| ui->menus.popup >= 0 || ui->modeless >= 0) return;
++	notice = launcher_take_notice(message, sizeof message);
++	if (notice == 2) kp_ui_menus_ok_cancel_popup(ui, (const uint8_t *)message, launcher_import_answer);
++	else if (notice == 1 && message[0]) kp_ui_menus_ok_popup(ui, (const uint8_t *)message, NULL);
++}
+ 
+ EM_JS(int, launcher_shuffle, (void), { return Math.random() * 0x100000000 | 0; })
+ 
+@@ -2804,6 +2866,8 @@
+ 	if (save_game(f, file, why, sizeof why) != 0) {
+ 		launcher_mark(NULL, 0);
+ 		launcher_event("save-error", current_name(f), requested, why);
++	} else {
++		f->ui->slot_available = 1;
+ 	}
+ }
+ #endif
+@@ -3913,6 +3977,9 @@
+ {
+ 	KpGlueEvent ev;
+ 	int changed, palette;
++#ifdef __EMSCRIPTEN__
++	if (f->launcher) launcher_file_notice(f->ui);
++#endif
+ 	f->host.canvas_begin(f->host.ctx, &f->glue.canvas);
+ 	ev = kp_glue_frame(&f->glue, f->world_w, f->world_h, now_ms(f), &changed, f->glue_rgb, &palette);
+ 	if (palette) glue_palette(f);
+@@ -4557,7 +4624,7 @@
+ 
+ void kp_flow_toggle_subtitles(KpFlow *f)
+ {
+-	if (!f->ui) return;
++	if (!f->ui || f->ui->single_slot) return;
+ 	f->ui->options ^= KP_UI_OPTION_SUBTITLES;
+ 	if (keep_options(f, KP_UI_OPTION_SUBTITLES)) f->host.save_profile(f->host.ctx); /* no dialog: at once, its box alone */
+ 	say(f, "flow: the subtitles %s", kp_flow_subtitles(f) ? "shown" : "hidden");
+@@ -4720,17 +4787,25 @@
+ 	kp_flow_interface_host(f, f->ui);
+ 	video_from_profile(f);
+ 	kp_flow_video_to_ui(f, f->ui);
++#ifdef __EMSCRIPTEN__
++	f->launcher = launcher_option(NULL);
++#endif
+ 	/* the check boxes: the profile's or the originals', --subtitles over them */
+ 	f->options_seen = (keeps_originals(f) ? f->ui->options : f->profile->options) & KP_UI_OPTIONS_KEPT;
+ 	if (strcmp(f->flags->subtitles, "on") == 0) f->options_seen |= KP_UI_OPTION_SUBTITLES;
+ 	else if (strcmp(f->flags->subtitles, "off") == 0) f->options_seen &= ~KP_UI_OPTION_SUBTITLES;
+ 	else if (f->flags->subtitles[0]) say(f, "flow: --subtitles %s is not on or off", f->flags->subtitles);
++#ifdef __EMSCRIPTEN__
++	if (f->launcher) {
++		f->options_seen |= KP_UI_OPTION_SPEECH | KP_UI_OPTION_ANSWERS | KP_UI_OPTION_BUILDINGS;
++		f->options_seen &= ~KP_UI_OPTION_SUBTITLES;
++	}
++#endif
+ 	options_to_ui(f, f->ui);
+ 	/* an older profile's saves' files get their names of now, once: before schema 3 their IDs', before 7 the UTF-8 name's */
+ 	if (kp_profile_rename_old_saves(f->profile, rename_old_save, f)) f->host.save_profile(f->host.ctx);
+ 	kp_glue_saves(f->ui, f->profile);
+ #ifdef __EMSCRIPTEN__
+-	f->launcher = launcher_option(NULL);
+ 	if (f->launcher) {
+ 		f->ui->single_slot = 1;
+ 		kp_glue_init(&f->glue, f->ui, f->profile, now_ms(f));
+@@ -4739,6 +4814,7 @@
+ 		if (launcher_option("resume")) return kp_flow_load_saved(f, WEB_SLOT, err, err_size);
+ 		if (launcher_option("nativeMenu") && !f->flags->mission[0] && !f->flags->map[0]) {
+ 			f->ui->slot_available = launcher_option("hasSave") && file_there("/prefs/launcher.kpsave");
++			if (f->ui->slot_available) launcher_save_details(f);
+ 			f->ui->maps_available = launcher_option("hasMaps") != 0;
+ 			f->ui->map_shuffle = (uint32_t)launcher_shuffle();
+ 			f->ui->import_file = NULL; /* only the maps mounted by the host */
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -1615,6 +1615,7 @@
+ 	uint8_t launcher_file;         /* requests picked up by the host without closing the menu */
+ 	uint8_t launcher_movies, launcher_movie; /* available mask and selected History entry */
+ 	uint8_t launcher_missions[256]; /* 0 locked, 1 available, 2 completed, by campaign mission id */
++	char launcher_save_caption[160], launcher_save_time[36]; /* single slot confirmation */
+ 	uint32_t episode_progress[6];          /* that host's highest known mapdata index per campaign */
+ 	uint32_t map_shuffle;                  /* an independent initial map choice, outside the simulation */
+ 	uint8_t single_slot;             /* host handles saving and resuming, without the named save dialogs */
+diff --git a/native/kp_core/src/ui/kp_ui_gamemenu.c b/native/kp_core/src/ui/kp_ui_gamemenu.c
+--- a/native/kp_core/src/ui/kp_ui_gamemenu.c
++++ b/native/kp_core/src/ui/kp_ui_gamemenu.c
+@@ -158,6 +158,7 @@
+ }
+ static void quit_mission_handler(KpUi *ui, int32_t dialog);
+ static void options_menu_handler(KpUi *ui, int32_t dialog);
++static void restart_handler(KpUi *ui, int32_t dialog);
+ 
+ /* RefreshQuitLabel 0x47b270 (no Battle.net): Quit's text from the hidden label of a replay, of a victory, or the
+  * plain one. */
+@@ -193,8 +194,22 @@
+ 		if (save >= 0) kp_ui_set_enabled(ui, save, 0);
+ 		if (load >= 0) kp_ui_set_enabled(ui, load, 0);
+ 	}
++	if (ui->single_slot && ui->slot_available && handler_of(ui) == restart_handler) {
++		static const uint8_t *const labels[] = {
++			(const uint8_t *)"Restart this mission?",
++			(const uint8_t *)"Your save will",
++			(const uint8_t *)"be overwritten."
++		};
++		int n = 0;
++		for (k = ui->controls[dialog].child; k >= 0 && n < 3; k = ui->controls[k].next) {
++			if (ui->controls[k].id == -1) kp_ui_set_control_text(ui, k, labels[n++]);
++		}
++	}
+ 	if (handler_of(ui) == quit_mission_handler) hide(ui, dialog, ID_OBSERVER);
+-	if (handler_of(ui) == options_menu_handler && !ui->menus.multiplayer) hide(ui, dialog, ID_NETWORK);
++	if (handler_of(ui) == options_menu_handler) {
++		if (!ui->menus.multiplayer) hide(ui, dialog, ID_NETWORK);
++		if (ui->single_slot) hide(ui, dialog, 3); /* Video */
++	}
+ 	ui->menu_depth++;
+ }
+ 
+diff --git a/native/kp_core/src/ui/kp_ui_menus.c b/native/kp_core/src/ui/kp_ui_menus.c
+--- a/native/kp_core/src/ui/kp_ui_menus.c
++++ b/native/kp_core/src/ui/kp_ui_menus.c
+@@ -1766,7 +1766,7 @@
+ 	return 1;
+ }
+ 
+-static void history_done(KpUi *ui, int32_t r)
++static void history_start(KpUi *ui, int32_t r)
+ {
+ 	/* the rest of StartCampaignEpisode 0x4bb5b0: the progress, a cinematic row or the mission */
+ 	KpUiMenus *m = mn(ui);
+@@ -1795,6 +1795,26 @@
+ 	m->mission = mission;
+ 	ui->result = m->episode_result;
+ 	if (m->campaign_dialog >= 0) kp_ui_glue_slide_out(ui, m->campaign_dialog);
++}
++
++static void overwrite_popup(KpUi *ui, KpUiModalDone done)
++{
++	char text[KP_UI_POPUP_TEXT];
++	snprintf(text, sizeof text, "Start a new game?\n\nThe new game will overwrite this save:\n%s",
++		ui->launcher_save_caption);
++	ok_cancel_popup(ui, (const uint8_t *)text, done);
++}
++
++static void history_overwrite_done(KpUi *ui, int32_t result)
++{
++	if (result == R_OK) history_start(ui, result);
++	else if (ui->menus.campaign_dialog >= 0) (void)start_episode(ui, ui->menus.race);
++}
++
++static void history_done(KpUi *ui, int32_t result)
++{
++	if (result == R_OK && ui->single_slot && ui->slot_available) overwrite_popup(ui, history_overwrite_done);
++	else history_start(ui, result);
+ }
+ 
+ void kp_ui_menus_mission_draws(KpUi *ui) { font_key_draws(ui, 2); }
+@@ -3281,6 +3301,21 @@
+ 	}
+ }
+ 
++static void create_slide_out(KpUi *ui, int32_t dialog)
++{
++	kp_ui_delete_timer(&ui->timers, dialog, SLOT_TIMER);
++	kp_ui_glue_slide_out(ui, dialog);
++}
++
++static void custom_overwrite_done(KpUi *ui, int32_t result)
++{
++	const int32_t dialog = ui->menus.create_dialog;
++	if (result == R_OK && dialog >= 0) {
++		ui->result = R_CREATE_OK;
++		create_slide_out(ui, dialog);
++	}
++}
++
+ static int create_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ {
+ 	/* CreateGameDialogProc 0x4550e0 */
+@@ -3304,13 +3339,18 @@
+ 		break;
+ 	}
+ 	case KP_UI_CLOSE:
+-		if (ui->result == R_CREATE_OK && !create_ok(ui)) return 1;
++		if (ui->result == R_CREATE_OK) {
++			if (!create_ok(ui)) return 1;
++			if (ui->single_slot && ui->slot_available && mn(ui)->state == STATE_PLAY_CUSTOM) {
++				overwrite_popup(ui, custom_overwrite_done);
++				return 1;
++			}
++		}
+ 		if (ui->result == R_REPLAY_IMPORT || ui->result == R_REPLAY_EXPORT || ui->result == R_CUSTOM_IMPORT) {
+ 			file_button(ui, ui->result); /* the screen stays */
+ 			return 1;
+ 		}
+-		kp_ui_delete_timer(&ui->timers, self, SLOT_TIMER);
+-		kp_ui_glue_slide_out(ui, self);
++		create_slide_out(ui, self);
+ 		return 1;
+ 	case SLIDE_DONE:
+ 		refresh_list(ui);
+diff --git a/native/kp_core/src/ui/kp_ui_options.c b/native/kp_core/src/ui/kp_ui_options.c
+--- a/native/kp_core/src/ui/kp_ui_options.c
++++ b/native/kp_core/src/ui/kp_ui_options.c
+@@ -236,7 +236,15 @@
+ 		}
+ 	} else if (e->type == KP_UI_USER) {
+ 		switch (e->code) {
+-		case KP_UI_CREATE: init_sub_dialog(ui, self); break;
++		case KP_UI_CREATE:
++			init_sub_dialog(ui, self);
++			if (ui->single_slot) {
++				for (int16_t id = 3; id <= 6; id++) {
++					int32_t c = kp_ui_find_control(ui, self, id);
++					if (c >= 0) kp_ui_hide_control(ui, c);
++				}
++			}
++			break;
+ 		case KP_UI_DESTROY: return sub_dialog_destroyed(ui, d, e);
+ 		case KP_UI_CLOSE: /* CloseSoundOptions 0x49ee50 (Cancel overwrites both from the snapshot) */
+ 			sound_volumes(ui, self);
+diff --git a/native/kp_present/kp_phone_briefing.h b/native/kp_present/kp_phone_briefing.h
+--- a/native/kp_present/kp_phone_briefing.h
++++ b/native/kp_present/kp_phone_briefing.h
+@@ -8,9 +8,11 @@
+ 
+ static int phone_briefing_layout(const KpCanvas *canvas, KpUi *ui, PhoneBriefing *view)
+ {
+-	static const int16_t ids[] = { 13, 20, 19, 14 }; /* Start, Replay, Skip Tutorial, Cancel */
+-	int left, top, w, h, button_w, button_h, columns, rows, content_h, gap = 12;
++	static const int16_t ids[] = { 13, 19, 14, 20 }; /* Start, Skip Tutorial, Cancel, Replay */
++	int left, top, w, h, button_w, button_h, columns, replay_h, content_h, gap = 12;
+ 	int d = ui->briefing.dialog;
++	int skip, replay;
++	PhoneBox replay_box = {0};
+ 	if (!ui->single_slot || ui->briefing.stage != KP_UI_ROOM_OPEN || d < 0 || d != kp_ui_glue_screen(ui) ||
+ 		ui->menus.popup >= 0 || canvas->canvas.text || canvas->canvas.ids_next ||
+ 		!ui->controls[d].bitmap.pixels || !ui->glue.background.pixels) return 0;
+@@ -22,33 +24,46 @@
+ 	memset(view, 0, sizeof *view);
+ 	view->dialog = d;
+ 	view->portrait = h > w;
+-	for (int k = 0; k < 4; k++) {
+-		int control = kp_ui_find_control(ui, d, ids[k]);
+-		if (control >= 0 && (ui->controls[control].flags & KP_UI_VISIBLE)) view->actions[view->count++].control = control;
+-	}
+-	columns = view->portrait ? 2 : phone_max(1, view->count);
+-	rows = view->portrait ? 2 : 1;
++	skip = kp_ui_find_control(ui, d, 19);
++	replay = kp_ui_find_control(ui, d, 20);
++	columns = skip >= 0 && (ui->controls[skip].flags & KP_UI_VISIBLE) ? 3 : 2;
+ 	button_w = (w - (columns - 1) * gap) / columns;
+ 	button_h = phone_min(view->portrait ? 92 : 72, h / 5);
+-	content_h = h - rows * (button_h + gap);
++	content_h = h - button_h - gap;
++	replay_h = replay >= 0 && (ui->controls[replay].flags & KP_UI_VISIBLE)
++		? phone_min(view->portrait ? 74 : 64, content_h / 4) : 0;
+ 	if (view->portrait) {
+ 		int art_h = phone_min(w * 3 / 4, content_h * 2 / 5);
+-		int transcript_h = (content_h - art_h - 2 * gap) * 3 / 5;
++		int text_h = (content_h - art_h - 2 * gap) * 3 / 5;
+ 		view->portraits = phone_box(left, top, w, art_h);
+-		view->transcript = phone_box(left, top + art_h + gap, w, transcript_h);
+-		view->objectives = phone_box(left, top + art_h + transcript_h + 2 * gap, w,
+-			content_h - art_h - transcript_h - 2 * gap);
++		view->transcript = phone_box(left, top + art_h + gap, w, text_h);
++		view->objectives = phone_box(left, top + art_h + text_h + 2 * gap, w,
++			content_h - art_h - text_h - 2 * gap);
++		if (replay_h) {
++			int replay_w = phone_min(w / 2, 238);
++			view->transcript.h -= replay_h + gap / 2;
++			replay_box = phone_box(left + w - replay_w, view->transcript.y + view->transcript.h + gap / 2,
++				replay_w, replay_h);
++		}
+ 	} else {
+ 		int art_w = (w - gap) * 9 / 20, text_w = w - art_w - gap;
+ 		int transcript_h = (content_h - gap) * 3 / 5;
+ 		view->portraits = phone_box(left, top, art_w, content_h);
+ 		view->transcript = phone_box(left + art_w + gap, top, text_w, transcript_h);
+ 		view->objectives = phone_box(left + art_w + gap, top + transcript_h + gap, text_w, content_h - transcript_h - gap);
++		if (replay_h) {
++			int replay_w = phone_min(art_w * 2 / 3, 238);
++			view->portraits.h -= replay_h + gap / 2;
++			replay_box = phone_box(left + (art_w - replay_w) / 2, view->portraits.y + view->portraits.h + gap / 2,
++				replay_w, replay_h);
++		}
+ 	}
+-	for (int k = 0; k < view->count; k++) {
+-		int y = top + content_h + gap + (k / columns) * (button_h + gap);
+-		int x = left + (k % columns) * (button_w + gap);
+-		view->actions[k].hit = phone_box(x, y, button_w, button_h);
++	for (int k = 0; k < 4; k++) {
++		int control = kp_ui_find_control(ui, d, ids[k]);
++		int x = left + (k == 2 ? columns - 1 : k) * (button_w + gap);
++		if (control < 0 || !(ui->controls[control].flags & KP_UI_VISIBLE)) continue;
++		view->actions[view->count].control = control;
++		view->actions[view->count++].hit = ids[k] == 20 ? replay_box : phone_box(x, top + content_h + gap, button_w, button_h);
+ 	}
+ 	return 1;
+ }
+@@ -159,7 +174,7 @@
+ 		KpUiControl *c = &ui->controls[view.actions[k].control];
+ 		PhoneBox hit = view.actions[k].hit;
+ 		const uint8_t *label = c->text;
+-		phone_panel(out, hit, (c->flags & KP_UI_HOVER) != 0, rim, edge, fill);
++		phone_panel(out, hit, phone_control_highlight(ui, c), rim, edge, fill);
+ 		if (c->id == 13) phone_animation(ui, out, c, motion, 0);
+ 		if (label && *label && (c->flags & KP_UI_HOTKEY_PREFIX)) c->text++;
+ 		phone_label(ui, out, c, hit, 0, view.portrait);
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -17,6 +17,7 @@
+ typedef struct { PhoneBox hit; int control; } PhoneRow;
+ typedef struct {
+ 	int home, portrait, count, popup, list, row, spacing, list_y, nrows;
++	int trim_y, trim_h;
+ 	PhoneBox safe, window, custom[2];
+ 	PhoneRow rows[6];
+ } PhoneLayout;
+@@ -54,7 +55,7 @@
+ 	PhoneBox a = p->safe, buttons;
+ 	int k, gap = 14, row;
+ 	if (ui->menus.create_dialog != ui->menus.screen || ui->menus.multiplayer ||
+-		ui->menus.modal_count > 1 || !ui->controls[ui->menus.screen].bitmap.pixels) return 0;
++		!ui->controls[ui->menus.screen].bitmap.pixels) return 0;
+ 	p->popup = p->list = -1;
+ 	for (k = 0; k < 2; k++) {
+ 		int i = kp_ui_find_control(ui, ui->menus.screen, (int16_t)(12 + k));
+@@ -105,7 +106,10 @@
+ 	if (w < 260 || h < 200) return 0;
+ 	p->safe = phone_box(x, y, w, h);
+ 	p->portrait = h > w;
+-	if (m == 11) return phone_map_layout(ui, p);
++	if (m == 11) {
++		if (!phone_map_layout(ui, p)) return 0;
++		goto find_popup;
++	}
+ 	ids = p->home ? home : (m == 6 ? original : expansion);
+ 	n = p->home ? (int)(sizeof home / sizeof home[0]) : 4;
+ 	for (k = 0; k < n; k++) {
+@@ -136,6 +140,7 @@
+ 		}
+ 	}
+ 
++find_popup:
+ 	p->popup = p->list = -1;
+ 	for (k = ui->open; k >= 0; k = ui->controls[k].next) {
+ 		const KpUiControl *d = &ui->controls[k];
+@@ -147,7 +152,12 @@
+ 		const KpUiControl *d = &ui->controls[p->popup];
+ 		int dw = d->bitmap.w, dh = d->bitmap.h;
+ 		PhoneBox area = phone_centre(p->safe, p->safe.w - 12, p->safe.h - 12);
+-		p->window = phone_fit(area, dw, dh);
++		if (p->popup == ui->modeless && dw == 264 && dh == 288) {
++			/* snd_dlg.bin: keep its two sliders and buttons, close the space left by the checkboxes. */
++			p->trim_y = 136;
++			p->trim_h = 108;
++		}
++		p->window = phone_fit(area, dw, dh - p->trim_h);
+ 		if (!p->home && dw == 380 && dh == 251) {
+ 			p->list = kp_ui_find_control(ui, p->popup, 6);
+ 			p->row = kp_ui_list_row_height(ui, p->list);
+@@ -170,6 +180,7 @@
+ static int phone_popup_y(const PhoneLayout *p, int dy, int draw)
+ {
+ 	int h = p->row + p->spacing, y = dy - p->list_y;
++	if (p->trim_h && dy >= p->trim_y) return dy + p->trim_h;
+ 	if (!p->spacing || y < 0) return dy;
+ 	if (y >= h * p->nrows) return dy - p->spacing * p->nrows;
+ 	if (!draw) return p->list_y + y / h * p->row + (y % h) * p->row / h;
+@@ -188,6 +199,8 @@
+ 		const KpUiControl *d = &ui->controls[p.popup];
+ 		*x = d->left + (*x - p.window.x) * d->bitmap.w / p.window.w;
+ 		*y = d->top + phone_popup_y(&p, (*y - p.window.y) * d->bitmap.w / p.window.w, 0);
++		if (d->bitmap.w == 360 && d->bitmap.h == 200 && *y - d->top >= 147 && *y - d->top < 200)
++			*y = d->top + 173;
+ 		if (p.row > 0 && *y - d->top >= 203 && *y - d->top < 247) *y = d->top + 224;
+ 		if (row_height && p.row > 0) *row_height = (p.row + p.spacing) * p.window.w / d->bitmap.w;
+ 		return 1;
+@@ -446,7 +459,7 @@
+ 	if (p.custom[0].w) {
+ 		src = phone_fit(phone_box(0, 0, 640, 480), w, h);
+ 		phone_blit(out, &ui->glue.background, src, full, 0);
+-		for (k = 0; k < 2; k++) {
++		for (k = 0; p.popup < 0 && k < 2; k++) {
+ 			PhoneBox b = p.custom[k];
+ 			phone_panel(out, phone_centre(b, b.w + 6, b.h + 6), 0, line, light, fill);
+ 			phone_blit(out, &ui->controls[ui->menus.screen].bitmap, phone_map_source[k], b, 0);
+@@ -476,7 +489,7 @@
+ 		/* Keep the theme's original frame at the outside of the display. */
+ 		phone_blit(out, &ui->glue.background, phone_box(0, 0, 640, 480), full, 0);
+ 	}
+-	for (k = 0; k < p.count && !(p.home && p.popup >= 0); k++) {
++	for (k = 0; k < p.count && !((p.home || p.custom[0].w) && p.popup >= 0); k++) {
+ 		KpUiControl *control = &ui->controls[p.rows[k].control];
+ 		PhoneBox hit = p.rows[k].hit;
+ 		if (p.home || p.custom[0].w || k == 3) {
+diff --git a/native/kp_core/src/ui/kp_ui_web_continue.h b/native/kp_core/src/ui/kp_ui_web_continue.h
+new file mode 100644
+--- /dev/null
++++ b/native/kp_core/src/ui/kp_ui_web_continue.h
+@@ -0,0 +1,26 @@
++/* The web launcher keeps a single saved game. Confirm against its own caption
++ * using the original glue dialog before handing control back to the loader. */
++static void launcher_continue_done(KpUi *ui, int32_t result)
++{
++	if (result == R_OK && ui->menus.screen >= 0) {
++		ui->result = R_WEB_CONTINUE;
++		kp_ui_glue_slide_out(ui, ui->menus.screen);
++	}
++}
++
++static int launcher_continue(KpUi *ui, int32_t owner)
++{
++	char description[KP_UI_POPUP_TEXT];
++	int ok;
++	if (ui->menus.screen != owner || ui->menus.popup >= 0 || !ui->slot_available) return 1;
++	if (ui->launcher_save_time[0]) {
++		snprintf(description, sizeof description, "Continue the game?\n\n%s\nSaved %s",
++			ui->launcher_save_caption, ui->launcher_save_time);
++	} else {
++		snprintf(description, sizeof description, "Continue the game?\n\n%s", ui->launcher_save_caption);
++	}
++	ok_cancel_popup(ui, (const uint8_t *)description, launcher_continue_done);
++	if (ui->menus.popup >= 0 && (ok = kp_ui_find_control(ui, ui->menus.popup, R_OK)) >= 0)
++		kp_ui_set_control_text(ui, ok, (const uint8_t *)"yContinue");
++	return 1;
++}

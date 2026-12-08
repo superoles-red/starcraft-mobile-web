@@ -1,0 +1,305 @@
+const prefs = '/prefs';
+const savePath = prefs + '/launcher.kpsave';
+const profilePath = prefs + '/profile.kpprof';
+const importPath = prefs + '/launcher-import.json';
+const signature = 'SCSAVE01';
+const backupLimit = 72 * 1024 * 1024;
+const metadataLimit = 64 * 1024;
+const sourceUrl = 'https://github.com/superoles-red/starcraft-mobile-web';
+const encode = new TextEncoder();
+const decode = new TextDecoder('utf-8', {fatal: true});
+const ascii = new TextDecoder('ascii');
+
+export const missionPattern = /^(?:exp)?(terran|zerg|protoss)\/(?:\1\d{2}[a-z]?|bonus|tutorial)$/;
+
+const u16 = (view, offset) => view.getUint16(offset, true);
+const u32 = (view, offset) => view.getUint32(offset, true);
+const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+const read = (fs, path) => fs.analyzePath(path).exists ? fs.readFile(path) : null;
+const validTimestamp = value => Number.isSafeInteger(value) && value > 0 && value <= 8640000000000000;
+const mapName = value => typeof value === 'string' && value.length <= 512 && /\.sc[mx]$/i.test(value) && !/[\x00-\x1f]/.test(value);
+
+function cleanProgress(value) {
+  const missionList = list => [...new Set(Array.isArray(list) ? list.filter(id =>
+    typeof id === 'string' && missionPattern.test(id)).slice(0, 256) : [])];
+  const progress = {completed: missionList(value?.completed), unlocked: missionList(value?.unlocked)};
+  const slot = value?.save;
+  if (typeof slot?.id === 'string' && missionPattern.test(slot.id)) {
+    progress.save = {id: slot.id};
+  } else if (mapName(slot?.mapName)) {
+    progress.save = {
+      mapName: slot.mapName,
+      ...(mapName(slot.filename) && !/[\\/]/.test(slot.filename) ? {filename: slot.filename} : {}),
+    };
+  }
+  if (progress.save && validTimestamp(slot.savedAt)) progress.save.savedAt = slot.savedAt;
+  return progress;
+}
+
+function requireValid(condition, message = 'Save file is invalid.') {
+  if (!condition) throw new Error(message);
+}
+
+function checkContainer(bytes, kind, schema, required) {
+  requireValid(bytes.length >= 128 && ascii.decode(bytes.subarray(0, 8)) === 'KPRF' + kind);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = u16(view, 14);
+  const table = u32(view, 104);
+  requireValid(u16(view, 8) === 1 && u16(view, 10) === 128 && u16(view, 12) === 48 &&
+    u32(view, 16) >= 1 && u32(view, 16) <= schema && u32(view, 108) === bytes.length &&
+    count > 0 && count <= 64 && table >= 128 && table + count * 48 <= bytes.length);
+  const names = new Set();
+  for (let i = 0; i < count; i++) {
+    const entry = table + i * 48;
+    const name = ascii.decode(bytes.subarray(entry, entry + 4));
+    const start = u32(view, entry + 8);
+    requireValid(!names.has(name) && start >= table + count * 48 && !(start % 4) &&
+      start + u32(view, entry + 12) <= bytes.length);
+    names.add(name);
+  }
+  requireValid(required.every(name => names.has(name)));
+  return {
+    profileId: ascii.decode(bytes.subarray(24, 40)).replace(/\0.*$/s, ''),
+    sourceHash: hex(bytes.subarray(40, 72)),
+    custom: names.has('MAPC'),
+  };
+}
+
+export function recoverImportedProgress(fs, current) {
+  const bytes = read(fs, importPath);
+  if (!bytes) return current;
+  const record = JSON.parse(decode.decode(bytes));
+  if (typeof record.id !== 'string' || record.id === current.importId) return current;
+  return {...cleanProgress(record.progress), importId: record.id};
+}
+
+export function saveDetails(fs, progress) {
+  const save = progress.save;
+  if (!save) return {saveTitle: '', saveTime: '', saveMission: ''};
+  const mission = missionPattern.exec(save.id || '');
+  const campaign = save.id?.startsWith('exp') ? 'Brood War' : 'StarCraft';
+  const title = mission ? campaign + ' / ' + mission[1][0].toUpperCase() + mission[1].slice(1) : save.mapName;
+  const timestamp = save.savedAt ?? (fs?.analyzePath(savePath).exists ? fs.stat(savePath).mtime.getTime() : null);
+  const saveTime = validTimestamp(timestamp) ? new Intl.DateTimeFormat('en-GB', {
+    dateStyle: 'medium', timeStyle: 'short',
+  }).format(new Date(timestamp)).replace(',', '') : '';
+  return {saveTitle: (title || 'Saved Game').normalize('NFKD').replace(/[^ -~]/g, '').slice(0, 65),
+    saveTime, saveMission: mission ? save.id : ''};
+}
+
+export function saveIdentity(profileId, sourceHash) {
+  return {profileId, sourceHash: hex(sourceHash)};
+}
+
+async function createBackup(fs, current) {
+  const progress = cleanProgress(current);
+  const save = progress.save && read(fs, savePath);
+  const profile = read(fs, profilePath);
+  if (!save) delete progress.save;
+  if (!save && !profile && !progress.completed.length && !progress.unlocked.length) throw new Error('No saved progress.');
+  if (save && !progress.save.savedAt) progress.save.savedAt = fs.stat(savePath).mtime.getTime();
+  const metadata = encode.encode(JSON.stringify({progress, save: save?.length || 0, profile: profile?.length || 0}));
+  const header = new Uint8Array(12);
+  header.set(encode.encode(signature));
+  new DataView(header.buffer).setUint32(8, metadata.length, true);
+  const parts = [header, metadata];
+  if (save) parts.push(save);
+  if (profile) parts.push(profile);
+  const payload = new Blob(parts);
+  requireValid(payload.size + 32 <= backupLimit, 'Save is too large to export.');
+  const digest = await crypto.subtle.digest('SHA-256', await payload.arrayBuffer());
+  return new Blob([payload, digest], {type: 'application/octet-stream'});
+}
+
+async function reviewBackup(file, expected) {
+  requireValid(file.size >= 46 && file.size <= backupLimit);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  requireValid(ascii.decode(bytes.subarray(0, 8)) === signature);
+  const length = u32(new DataView(bytes.buffer), 8);
+  const end = bytes.length - 32;
+  requireValid(length > 0 && length <= metadataLimit && length + 12 <= end);
+  const metadata = JSON.parse(decode.decode(bytes.subarray(12, 12 + length)));
+  const {save, profile} = metadata;
+  requireValid(Number.isSafeInteger(save) && save >= 0 && Number.isSafeInteger(profile) &&
+    profile >= 0 && profile <= 1024 * 1024 && 12 + length + save + profile === end);
+  const digest = await crypto.subtle.digest('SHA-256', bytes.subarray(0, end));
+  requireValid(hex(new Uint8Array(digest)) === hex(bytes.subarray(end)));
+  const progress = cleanProgress(metadata.progress);
+  requireValid(Boolean(progress.save) === Boolean(save));
+  const game = save ? bytes.subarray(12 + length, 12 + length + save) : null;
+  const nativeProfile = profile ? bytes.subarray(end - profile, end) : null;
+  if (game) {
+    const identity = checkContainer(game, 'SAVE', 2, ['CORE', 'CMDS', 'CAMP', 'PRES']);
+    requireValid(identity.profileId === expected?.profileId && identity.sourceHash === expected?.sourceHash,
+      'This save needs a different game ZIP.');
+    requireValid(identity.custom === Boolean(progress.save.mapName));
+  }
+  if (nativeProfile) checkContainer(nativeProfile, 'PROF', 11, ['NAME', 'SAVE']);
+  return {progress, game, profile: nativeProfile};
+}
+
+async function storeImport(fs, record) {
+  const driver = fs.filesystems.IDBFS;
+  const db = await new Promise((resolve, reject) => {
+    driver.getDB(prefs, (error, database) => error ? reject(error) : resolve(database));
+  });
+  // Commit the slot, optional profile and progress marker together. IDBFS rereads them on restart.
+  const timestamp = new Date();
+  const mode = 0o100666;
+  const operation = {id: crypto.randomUUID(), progress: record.progress};
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(driver.DB_STORE_NAME, 'readwrite');
+    const store = tx.objectStore(driver.DB_STORE_NAME);
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error || new Error('Import canceled.'));
+    try {
+      if (record.game) store.put({timestamp, mode, contents: record.game.slice()}, savePath);
+      else store.delete(savePath);
+      if (record.profile) store.put({timestamp, mode, contents: record.profile.slice()}, profilePath);
+      store.put({timestamp, mode, contents: encode.encode(JSON.stringify(operation))}, importPath);
+    } catch (error) {
+      tx.abort();
+      reject(error);
+    }
+  });
+}
+
+function saveFile(blob) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'StarCraft Save.scsave';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+function pickBackup(onFile) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.scsave,application/octet-stream';
+  input.hidden = true;
+  input.addEventListener('change', () => {
+    input.remove();
+    if (input.files[0]) onFile(input.files[0]);
+  }, {once: true});
+  input.addEventListener('cancel', () => input.remove(), {once: true});
+  document.body.append(input);
+  input.click();
+}
+
+export function createGameFiles({module, getProgress, update, replaceZip, reload, ready}) {
+  const config = module.kpLauncher;
+  let pending;
+  let busy = false;
+  const notice = (message, confirm = false) => { config.gameFilesNotice = {message, confirm}; };
+  async function run(action) {
+    if (busy) return;
+    busy = true;
+    try { await action(); }
+    catch (error) { notice(error.message); }
+    finally { busy = false; }
+  }
+
+  return {
+    canUpdate: () => !busy && !pending && ready(),
+    action(name) {
+      if (busy) return;
+      if (name === 'import-save') {
+        pickBackup(file => run(async () => {
+          try { pending = await reviewBackup(file, config.saveIdentity); }
+          catch (error) {
+            if (error instanceof SyntaxError || error instanceof TypeError) throw new Error('Save file is invalid.');
+            throw error;
+          }
+          notice('Import this save? It will replace the current save and campaign progress.', true);
+        }));
+      } else if (name === 'confirm-import' && pending) {
+        const record = pending;
+        pending = null;
+        run(async () => {
+          await config._commit;
+          requireValid(!config._prefError, 'Save storage is unavailable.');
+          try { await storeImport(module.FS, record); }
+          catch { throw new Error('The save could not be imported.'); }
+          reload({notice: 'Saved game and campaign progress imported.'});
+        });
+      } else if (name === 'cancel-import') {
+        pending = null;
+      } else if (name === 'export-save') {
+        run(async () => {
+          await config._commit;
+          const file = await createBackup(module.FS, getProgress());
+          saveFile(file);
+        });
+      } else if (name === 'force-update') {
+        run(async () => {
+          const status = await update();
+          if (status) notice(status);
+        });
+      } else if (name === 'replace-zip') {
+        replaceZip();
+      } else if (name === 'source-code') {
+        if (navigator.userActivation?.isActive === false) location.assign(sourceUrl);
+        else window.open(sourceUrl, '_blank', 'noopener,noreferrer');
+      }
+    },
+  };
+}
+
+function observe(worker, condition, timeout) {
+  const service = navigator.serviceWorker;
+  return new Promise(resolve => {
+    const timer = setTimeout(() => finish(false), timeout);
+    function finish(result) {
+      clearTimeout(timer);
+      worker.removeEventListener('statechange', check);
+      service.removeEventListener('controllerchange', check);
+      resolve(result);
+    }
+    function check() {
+      if (condition()) finish(true);
+      else if (worker.state === 'redundant') finish(false);
+    }
+    worker.addEventListener('statechange', check);
+    service.addEventListener('controllerchange', check);
+    check();
+  });
+}
+
+function askToApply(worker) {
+  return new Promise(resolve => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => finish(false), 6000);
+    function finish(accepted) {
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(accepted);
+    }
+    channel.port1.onmessage = event => finish(event.data === 'accepted');
+    try { worker.postMessage({type: 'apply-update'}, [channel.port2]); }
+    catch { finish(false); }
+  });
+}
+
+export async function applyGameUpdate(registration, reload) {
+  const service = navigator.serviceWorker;
+  if (!navigator.onLine || !registration?.active || !service?.controller) return 'Update unavailable.';
+  const current = service.controller;
+  if (!registration.installing && !registration.waiting) await registration.update();
+  const next = registration.installing || registration.waiting;
+  if (!next) {
+    if (service.controller === current) return 'You have the latest version.';
+    reload();
+    return;
+  }
+  if (!await observe(next, () => ['installed', 'activating', 'activated'].includes(next.state), 35000)) {
+    return 'The update could not be downloaded.';
+  }
+  if (service.controller === current && next.state === 'installed' && !await askToApply(next)) {
+    if (service.controller === current) return 'The update is ready. Close other game windows.';
+  }
+  if (!await observe(next, () => service.controller === next, 15000)) return 'The update could not be applied.';
+  reload();
+}

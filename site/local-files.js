@@ -116,10 +116,39 @@ self.addEventListener('activate', event => {
   })());
 });
 
+function readyToUpdate(client) {
+  return new Promise(resolve => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => finish(false), 1800);
+    function finish(ready) {
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(ready);
+    }
+    channel.port1.onmessage = event => finish(event.data === true);
+    try { client.postMessage({type: 'can-apply-update'}, [channel.port2]); }
+    catch { finish(false); }
+  });
+}
+
+async function applyUpdate(client, port) {
+  const windows = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
+  const otherWindows = windows.filter(other => other.id !== client.id && other.url.startsWith(scope));
+  if ((await Promise.all(otherWindows.map(readyToUpdate))).every(Boolean)) {
+    port.postMessage('accepted');
+    await self.skipWaiting();
+  } else {
+    port.postMessage('deferred');
+  }
+}
+
 self.addEventListener('message', event => {
   if (event.data?.type === 'library-changed') {
     catalogPromise = null;
     event.ports[0]?.postMessage('ready');
+  } else if (release && event.data?.type === 'apply-update' &&
+    event.source?.url?.startsWith(scope) && event.ports[0]) {
+    event.waitUntil(applyUpdate(event.source, event.ports[0]));
   }
 });
 
