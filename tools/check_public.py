@@ -9,9 +9,18 @@ SITE = Path(__file__).resolve().parents[1] / "site"
 WASM = "engine/koprulu.wasm"
 WORKER = "local-files.js"
 SHELL = {
-    "index.html", "launch.js", "game-files.js", "local-library.js", "manifest.webmanifest",
+    "index.html", "launch.js", "game-files.js", "local-library.js", "manifest.webmanifest", "apple-touch-icon.png",
     "engine/koprulu.js", "engine/NOTICES.txt", WASM,
-    "ui/starcraft-180.png", "ui/starcraft-192.png", "ui/starcraft-512.png", "ui/launcher.css",
+    "ui/starcraft-192.png", "ui/starcraft-512.png", "ui/launcher.css",
+}
+SHELL_ALIASES = {
+    # An existing service worker can own the app root but has no cached install page.
+    "install.html": "index.html",
+    # Older Safari pages and manifests can still point to these icon URLs.
+    "ui/starcraft-180.png": "apple-touch-icon.png",
+    "ui/app-180.png": "apple-touch-icon.png",
+    "ui/app-192.png": "ui/starcraft-192.png",
+    "ui/app-512.png": "ui/starcraft-512.png",
 }
 
 
@@ -28,6 +37,7 @@ def main():
     shell[WASM] = gzip.decompress(shell[WASM])
     if shell[WASM][:8] != bytes.fromhex("0061736d01000000"):
         raise ValueError("Invalid WASM header")
+    shell.update({alias: shell[source] for alias, source in SHELL_ALIASES.items()})
     shell_hashes = {path: hashlib.sha256(shell[path]).hexdigest() for path in sorted(shell)}
     worker = (SITE / WORKER).read_bytes()
     config = json.dumps(shell_hashes, sort_keys=True, separators=(",", ":"))

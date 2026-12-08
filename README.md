@@ -1,6 +1,6 @@
 # StarCraft и Brood War в браузере
 
-[Веб-приложение](https://superoles-red.github.io/starcraft-mobile-web/) · [Установить на iPhone](https://superoles-red.github.io/starcraft-mobile-web/?install=iphone)
+[Веб-приложение](https://superoles-red.github.io/starcraft-mobile-web/) · [Установить на iPhone](https://superoles-red.github.io/starcraft-mobile-web/install.html?install=iphone)
 
 Оболочка запускает одиночную игру в WebAssembly через WebGL 2. Движок [KopruluSector](https://github.com/n0madic/KopruluSector/tree/5ff8905b1d0bc6ab52d6563b8ef7b0a75ec40133) читает ресурсы из пользовательского архива.
 
