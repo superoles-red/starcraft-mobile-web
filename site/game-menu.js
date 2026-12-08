@@ -4,6 +4,7 @@ const races = ['Zerg', 'Terran', 'Protoss'];
 const labelStyles = [
   'button', 'accent', 'disabled', 'body', 'body left', 'body transcript',
   'hud resource', 'hud resource warning', 'hud unit', 'back-arrow',
+  'positive', 'button single-line', 'pause-close',
 ];
 const plainText = text => text.replace(/[\x01-\x08\x0b-\x1f]/g, '').trim();
 
@@ -97,11 +98,15 @@ export function createGameMenu(canvas) {
       }
       const cssHeight = (viewHeight || canvas.clientHeight) * h / height;
       let size = Math.max(14, Math.min(28, Math.round(cssHeight * 0.48)));
-      if (style >= 6) {
-        const panelWidth = (viewWidth || canvas.clientWidth) * w / width;
+      const panelWidth = (viewWidth || canvas.clientWidth) * w / width;
+      if (style >= 6 && style <= 8) {
         const isUnit = style === 8;
         const usable = panelWidth / Math.max(1, text.length * (isUnit ? 0.53 : 0.57));
         size = Math.max(10, Math.min(16, Math.floor(usable)));
+      } else if (kind === 'button single-line') {
+        size = Math.min(size, Math.floor((panelWidth - 8) / (text.length * 0.63)));
+      } else if (kind === 'pause-close') {
+        size = Math.round(cssHeight * 0.68);
       }
       if (node.dataset.size !== String(size)) {
         node.style.fontSize = `${size}px`;

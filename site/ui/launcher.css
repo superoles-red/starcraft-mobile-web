@@ -4,6 +4,7 @@ html, body {
   margin: 0;
   color-scheme: dark;
   background: black;
+  touch-action: pan-y;
 }
 
 [hidden] {
@@ -17,6 +18,7 @@ body:has(#canvas:not([hidden])) {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 #canvas {
@@ -139,6 +141,19 @@ body:has(#canvas:not([hidden])) {
 }
 
 .game-menu-label[data-kind="accent"] { color: #edfaff; }
+.game-menu-label[data-kind="positive"] {
+  color: #d1edbd;
+  background: linear-gradient(#3f5837b3, #243921b3) center / calc(100% - 6px) calc(100% - 6px) no-repeat;
+  clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 10px, 100% calc(100% - 10px),
+    calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px), 0 10px);
+}
+.game-menu-label[data-kind*="single-line"] { white-space: nowrap; }
+.game-menu-label[data-kind="pause-close"] {
+  color: #e1e6db;
+  border: 2px solid #74818a;
+  background: linear-gradient(#20282b, #10171b);
+  box-shadow: inset 0 0 0 2px #121719;
+}
 .game-menu-label[data-kind="disabled"] { color: #899ca8; }
 .game-menu-label[data-kind^="body"] {
   font-size: clamp(15px, 4.05vmin, 21px);
@@ -194,6 +209,13 @@ body:has(#canvas:not([hidden])) {
   background: #243c50;
   border-color: #b7d5e4;
 }
+
+.game-positive:not(:disabled) {
+  color: #d1edbd;
+  border-color: #7b956b;
+  background: linear-gradient(#3f5837, #243921);
+}
+.game-positive:active:not(:disabled) { filter: brightness(1.15); }
 
 .game-mission {
   display: flex;

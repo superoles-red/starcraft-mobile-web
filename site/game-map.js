@@ -31,7 +31,7 @@ export function createRandomMap(layer, place, cleanText) {
   body.append(list, details);
 
   const footer = node('div', 'game-random-footer');
-  const start = button('Start Game', 'game-random-start');
+  const start = button('Start Game', 'game-random-start game-positive');
   const back = button('', 'game-back-arrow');
   back.setAttribute('aria-label', 'Back');
   footer.append(start, back);
