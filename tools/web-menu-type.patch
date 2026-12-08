@@ -1,0 +1,523 @@
+diff --git a/native/kp_app/sdl/kp_app_cine.c b/native/kp_app/sdl/kp_app_cine.c
+index e03a7e6..49dfb9a 100644
+--- a/native/kp_app/sdl/kp_app_cine.c
++++ b/native/kp_app/sdl/kp_app_cine.c
+@@ -442,9 +442,20 @@ static void draw(KpApp *a, const KpVideoPicture *pic)
+ 	kp_gfx_video(a->gfx, pic, last ? clip->width : 0, last ? clip->height : 0, &f);
+ }
+
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++EM_JS(void, hide_web_menu_for_movie, (void), {
++	Module.kpLauncher?.menuUI?.suspend();
++})
++#endif
++
+ int kp_app_cine_start(KpApp *a, const int *ids, int n, int preludes)
+ {
+-	return kp_cine_run_start(&a->cine.run, ids, n, preludes);
++	int started = kp_cine_run_start(&a->cine.run, ids, n, preludes);
++#ifdef __EMSCRIPTEN__
++	if (a->cine.run.active) hide_web_menu_for_movie();
++#endif
++	return started;
+ }
+
+ void kp_app_cine_frame(KpApp *a, int visible)
+diff --git a/native/kp_app/sdl/kp_app_input.c b/native/kp_app/sdl/kp_app_input.c
+index f1fcd33..6640ef3 100644
+--- a/native/kp_app/sdl/kp_app_input.c
++++ b/native/kp_app/sdl/kp_app_input.c
+@@ -5,6 +5,12 @@
+  * virtual key: a release goes to the window only when the other side is up too.
+  */
+ #include "kp_app.h"
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++EM_JS(int, take_mission_action, (void), {
++	return Module.kpLauncher?.menuUI?.takeAction() || 0;
++})
++#endif
+
+ #include <math.h>
+ #include <string.h>
+@@ -364,6 +370,7 @@ void kp_input_frame(KpApp *a)
+ 	px_per_dp = a->flow.scale > 0 ? display / a->flow.scale : display;
+ 	kp_touch_set_density(&a->touch, px_per_dp);
+ #ifdef __EMSCRIPTEN__
++	if (a->flow.ui) kp_ui_menus_history_action(a->flow.ui, take_mission_action());
+ 	/* Use the original console on mobile web. Finger commands and camera gestures are handled separately. */
+ 	if (a->flow.hud_on) kp_hud_pad(&a->flow.hud, 0, px_per_dp);
+ #else
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index f35bceb..e83485e 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -1439,6 +1439,7 @@ typedef struct {
+ 	int64_t current;              /* the dialog's lUser: the current record, -1 none */
+ 	uint8_t wait;                 /* 0x667bac */
+ 	KpUiSurface text;             /* 0x66b404 */
++	const uint8_t *transcript;    /* the current script line, valid while the room is open */
+ 	KpUiSurface frames[4], talking_frames[4]; /* 0x667bc4, 0x667be4 */
+ 	KpUiBriefSlot slots[4];
+ 	int polling, ready, sent;     /* the idle callback PollBriefingReady 0x461120, Start's command 0x54 queued, sent */
+@@ -2329,6 +2330,9 @@ void kp_ui_menus_end(KpUi *ui, int next, int action);
+ void kp_ui_menus_ok_popup(KpUi *ui, const uint8_t *text, KpUiModalDone done);
+ void kp_ui_menus_ok_cancel_popup(KpUi *ui, const uint8_t *text, KpUiModalDone done);
+ void kp_ui_menus_close_popup(KpUi *ui);
++int kp_ui_menus_history_list(KpUi *ui, int32_t dialog);
++void kp_ui_menus_history_action(KpUi *ui, int action);
++int kp_ui_menus_text_popup(const KpUi *ui, int32_t dialog);
+ void kp_ui_menus_key_draws(KpUi *ui, int decodes);
+ /* FormatLobbyGameDescription 0x450ef0's and ShowGameDetails 0x459310's texts of a game's template (UTF-8, each of
+  * KP_UI_GAME_DETAIL bytes): its name (FindTemplateName 0x447a40), its label with ':' (FindTemplateLabel 0x447ac0) and its
+@@ -2619,6 +2623,7 @@ int64_t kp_ui_pick_unit(KpUi *ui, int32_t x, int32_t y);
+ void kp_ui_minimap_right_click(KpUi *ui, int32_t x, int32_t y);
+ /* SelectControlFont 0x4c3660: the font of the control's flags into ui->text. */
+ void kp_ui_select_control_font(KpUi *ui, const KpUiControl *c);
++int kp_ui_web_modeless_text(const KpUi *ui, const KpUiControl *c);
+ /* The cheats (the profile's CHEA: the bits a new game keeps, then per cheat its bit of the cheat word 0x5432fc and its
+  * lowercase text; the bytes must outlive the interface): 0 or -1. A typed line that is a cheat toggles its bit
+  * (ProcessCheatText 0x40dee0 over MatchCheatHash 0x40dc80 and MatchExtraCheatHash 0x40dfa0: the hashed texts are the
+diff --git a/native/kp_core/src/ui/kp_ui_briefing.c b/native/kp_core/src/ui/kp_ui_briefing.c
+index a1e8a3e..bd17359 100644
+--- a/native/kp_core/src/ui/kp_ui_briefing.c
++++ b/native/kp_core/src/ui/kp_ui_briefing.c
+@@ -422,6 +422,7 @@ static void text_show(KpUi *ui, const uint8_t *text, uint32_t duration)
+ 	KpUiSurface *saved = t->target;
+ 	int32_t c = control_id(ui, ID_TEXT), h, height;
+ 	if (text == NULL || c < 0 || b->text.pixels == NULL) return;
++	b->transcript = text;
+ 	memset(b->text.pixels, 0, (size_t)b->text.w * (size_t)b->text.h);
+ 	t->target = &b->text;
+ 	(void)kp_ui_text_select_font(t, ui->fonts[TEXT_FONT], ui->font_sizes[TEXT_FONT]);
+diff --git a/native/kp_core/src/ui/kp_ui_draw.c b/native/kp_core/src/ui/kp_ui_draw.c
+index d9aef4f..0693fdd 100644
+--- a/native/kp_core/src/ui/kp_ui_draw.c
++++ b/native/kp_core/src/ui/kp_ui_draw.c
+@@ -199,13 +199,29 @@ void kp_ui_select_control_font(KpUi *ui, const KpUiControl *c)
+ 	(void)kp_ui_text_select_font(&ui->text, ui->fonts[slot], ui->font_sizes[slot]);
+ }
+
++int kp_ui_web_modeless_text(const KpUi *ui, const KpUiControl *c)
++{
++#ifdef __EMSCRIPTEN__
++	const KpUiControl *d;
++	if (!ui->single_slot || c->parent < 0 || c->parent != ui->modeless ||
++		!((c->type >= 1 && c->type <= 4) || (c->type >= 9 && c->type <= 11))) return 0;
++	d = &ui->controls[c->parent];
++	if (ui->menu_depth) return ui->launcher_touch;
++	return ui->menus.state == 0 && d->bitmap.w == 264 && d->bitmap.h == 288;
++#else
++	(void)ui;
++	(void)c;
++	return 0;
++#endif
++}
++
+ /* DrawControlText 0x4c3e70 with the format byte already in the text state's flags. */
+ static void control_text(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const int16_t *clip)
+ {
+ 	uint8_t format = ui->text.flags;
+ 	int colour;
+ 	const uint8_t *text = c->text;
+-	if (text == NULL) return;
++	if (text == NULL || kp_ui_web_modeless_text(ui, c)) return;
+ 	kp_ui_select_control_font(ui, c);
+ 	ui->text.flags = format;
+ 	if (c->flags & KP_UI_NO_SPACING) ui->text.spacing = 0;
+diff --git a/native/kp_core/src/ui/kp_ui_menus.c b/native/kp_core/src/ui/kp_ui_menus.c
+index 8e7f57e..06f79a1 100644
+--- a/native/kp_core/src/ui/kp_ui_menus.c
++++ b/native/kp_core/src/ui/kp_ui_menus.c
+@@ -1687,6 +1687,34 @@ static void campaign_done(KpUi *ui, int32_t r)
+ }
+
+ static void history_done(KpUi *ui, int32_t r);
++static int history_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e);
++
++int kp_ui_menus_history_list(KpUi *ui, int32_t dialog)
++{
++	if (!ui->single_slot || dialog < 0 || dialog != ui->menus.popup || ui->controls[dialog].interact != history_proc) return -1;
++	return kp_ui_find_control(ui, dialog, ID_HISTORY_LIST);
++}
++
++void kp_ui_menus_history_action(KpUi *ui, int action)
++{
++	int32_t popup = ui->menus.popup, list = kp_ui_menus_history_list(ui, popup);
++	if (!action || list < 0) return;
++	if (action < 0) {
++		kp_ui_ui_sound(ui, 1);
++		close_popup(ui);
++		return;
++	}
++	if (action > kp_ui_list_count(ui, list) || (kp_ui_list_data(ui, list, action - 1) & 0x80000000u)) return;
++	ui->menus.history_row = (int32_t)kp_ui_list_data(ui, list, action - 1);
++	kp_ui_ui_sound(ui, 1);
++	ui->result = R_OK;
++	kp_ui_end_dialog(ui, popup);
++}
++
++int kp_ui_menus_text_popup(const KpUi *ui, int32_t dialog)
++{
++	return dialog >= 0 && dialog == ui->menus.popup && ui->controls[dialog].interact == popup_proc;
++}
+
+ static int history_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ {
+@@ -1753,7 +1781,7 @@ static int start_episode(KpUi *ui, int race)
+ 	for (k = 0; k < count && row16(table + 8 * k, 2) != 0; k++) {
+ 		if (row16(table + 8 * k, 2) <= progress && row16(table + 8 * k, 0) != 0) listed++;
+ 	}
+-	if (listed == 0 || (!ui->single_slot && listed == 1)) { /* RunMissionHistoryPopup 0x45fef0 without its popup: the first row */
++	if (!ui->single_slot && listed <= 1) { /* RunMissionHistoryPopup 0x45fef0 without its popup: the first row */
+ 		m->history_row = 0;
+ 		history_done(ui, R_OK);
+ 		return 1;
+@@ -1813,8 +1841,28 @@ static void history_overwrite_done(KpUi *ui, int32_t result)
+
+ static void history_done(KpUi *ui, int32_t result)
+ {
+-	if (result == R_OK && ui->single_slot && ui->slot_available) overwrite_popup(ui, history_overwrite_done);
+-	else history_start(ui, result);
++	KpUiMenus *m = mn(ui);
++	const uint8_t *table;
++	int count = 0;
++	char text[KP_UI_POPUP_TEXT];
++	const char *name;
++	if (result != R_OK || !ui->single_slot) {
++		history_start(ui, result);
++		return;
++	}
++	table = campaign_table(ui, m->expansion, m->race, &count);
++	if (!table || m->history_row < 0 || m->history_row >= count) return;
++	name = (const char *)kp_ui_tbl(ui, KP_UI_GLUHIST, row16(table + 8 * m->history_row, 0));
++	snprintf(text, sizeof text, "Start this mission?\n\n%s%s%s", name,
++		ui->slot_available ? "\n\nThe game will overwrite this save:\n" : "",
++		ui->slot_available ? ui->launcher_save_caption : "");
++	ok_cancel_popup(ui, (const uint8_t *)text, history_overwrite_done);
++	if (m->popup >= 0) {
++		int32_t yes = kp_ui_find_control(ui, m->popup, R_OK);
++		int32_t no = kp_ui_find_control(ui, m->popup, R_CANCEL);
++		if (yes >= 0) kp_ui_set_control_text(ui, yes, (const uint8_t *)"yYes");
++		if (no >= 0) kp_ui_set_control_text(ui, no, (const uint8_t *)"nNo");
++	}
+ }
+
+ void kp_ui_menus_mission_draws(KpUi *ui) { font_key_draws(ui, 2); }
+diff --git a/native/kp_present/kp_canvas.c b/native/kp_present/kp_canvas.c
+index 4d549ad..3cdc370 100644
+--- a/native/kp_present/kp_canvas.c
++++ b/native/kp_present/kp_canvas.c
+@@ -107,6 +107,7 @@ int kp_canvas_place(const KpCanvas *c, int32_t dialog, int32_t *x, int32_t *y)
+ static int finish(KpCanvas *c, KpUi *ui)
+ {
+ 	int changed;
++	phone_menu_finish();
+ 	kp_ui_canvas_text_end(ui, &c->canvas);
+ 	changed = kp_ui_canvas_end(&c->canvas);
+ 	if (c->resized) {
+@@ -284,6 +285,7 @@ int kp_canvas_compose(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, const KpPanel
+ 	int32_t x, y, tx, ty, tw, th, frames;
+ 	int k, hd, original, pieces = ui->console_pieces[KP_UI_PIECE_LEFT].cells != NULL;
+ 	if (resize(c, w, h) != 0) return -1;
++	phone_menu_begin(w, h);
+ 	hd = console_asset(c, ui, &frames);
+ 	/* Lay out the console and its dialogs once within the safe area. Translate both art and hit rectangles
+ 	 * to full-canvas coordinates. The game view, drag box and order marker still use the whole canvas. */
+@@ -325,6 +327,10 @@ int kp_canvas_compose(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, const KpPanel
+ 			y += t;
+ 			if (panels[k].dialog == ui->hud.resources || panels[k].dialog == ui->hud.leaderboard) y += bar_extra;
+ 			kp_ui_canvas_dialog(ui, &c->canvas, panels[k].dialog, x, y);
++			if (panels[k].dialog == ui->modeless) {
++				const KpUiSurface *s = &ui->controls[ui->modeless].bitmap;
++				phone_modeless_labels(ui, ui->modeless, phone_box(x, y, s->w, s->h), 0, 0);
++			}
+ 			add_place(c, panels[k].dialog, x, y);
+ 		}
+ 	}
+@@ -347,8 +353,10 @@ int kp_canvas_compose(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, const KpPanel
+ 		}
+ 	}
+ 	compose_fluff(c, ui, a, original, hd);
+-	if (c->pause.dialog >= 0 && kp_canvas_place(c, c->pause.dialog, &x, &y))
++	if (c->pause.dialog >= 0 && kp_canvas_place(c, c->pause.dialog, &x, &y)) {
+ 		kp_ui_canvas_scaled_dialog(ui, &c->canvas, c->pause.dialog, x, y, c->pause.w, c->pause.h);
++		phone_modeless_labels(ui, c->pause.dialog, phone_box(x, y, c->pause.w, c->pause.h), 0, 0);
++	}
+ 	if (c->overlay != NULL) kp_ui_canvas_translucent(ui, &c->canvas, c->overlay, c->overlay_x, c->overlay_y);
+ 	/* the tooltip over the panels: moved with the open dialog its anchor (the box's bottom left) lies on */
+ 	{
+@@ -376,6 +384,7 @@ int kp_canvas_compose_screen(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, int32_
+ {
+ 	int32_t screen = kp_ui_glue_screen(ui), k;
+ 	if (resize(c, w, h) != 0) return -1;
++	phone_menu_begin(w, h);
+ 	c->place_count = 0;
+ 	kp_ui_canvas_begin(ui, &c->canvas);
+ 	if (phone_draw(c, ui)) {
+@@ -390,6 +399,8 @@ int kp_canvas_compose_screen(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, int32_
+ 			kp_ui_canvas_screen(ui, &c->canvas, k, dx, dy);
+ 		} else {
+ 			kp_ui_canvas_dialog(ui, &c->canvas, k, dx, dy);
++			if (k == ui->modeless)
++				phone_modeless_labels(ui, k, phone_box(dx, dy, d->bitmap.w, d->bitmap.h), 0, 0);
+ 		}
+ 		add_place(c, k, dx, dy);
+ 	}
+@@ -400,6 +411,7 @@ int kp_canvas_compose_screen(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, int32_
+ int kp_canvas_compose_black(KpCanvas *c, KpUi *ui, int32_t w, int32_t h)
+ {
+ 	if (resize(c, w, h) != 0) return -1;
++	phone_menu_begin(w, h);
+ 	c->place_count = 0;
+ 	kp_ui_canvas_begin(ui, &c->canvas);
+ 	kp_ui_canvas_fill(&c->canvas, 0, 0, w, h, 0);
+diff --git a/native/kp_present/kp_phone_briefing.h b/native/kp_present/kp_phone_briefing.h
+index 8eb4e75..eda5b44 100644
+--- a/native/kp_present/kp_phone_briefing.h
++++ b/native/kp_present/kp_phone_briefing.h
+@@ -99,7 +99,23 @@ static void phone_briefing_text(KpUiCanvas *out, KpUi *ui, int dialog, PhoneBox
+ 	KpUiSurface *s = ui->text.target;
+ 	PhoneBox target, ink;
+ 	memset(s->pixels, 0, (size_t)s->w * s->h);
++	if (!objectives) {
++		int i = kp_ui_find_control(ui, dialog, -10);
++		PhoneBox text = phone_box(pane.x + 10, pane.y + 8, pane.w - 20, pane.h - 16);
++		if (i >= 0 && (ui->controls[i].flags & KP_UI_VISIBLE) &&
++			phone_web_label(ui, &ui->controls[i], text, ui->briefing.transcript, 5, ui->controls[i].wuser)) return;
++	}
+ 	if (objectives) {
++		int i = kp_ui_find_control(ui, dialog, -11);
++		int title = kp_ui_find_control(ui, dialog, -1);
++		PhoneBox text = phone_box(pane.x + 10, pane.y + 8, pane.w - 20, pane.h - 16);
++		if (title >= 0 && (ui->controls[title].flags & KP_UI_VISIBLE) && ui->controls[title].text &&
++			text.h > 90 && phone_web_label(ui, &ui->controls[title],
++				phone_box(text.x, text.y, text.w, 28), ui->controls[title].text, 0, 0)) {
++			text.y += 28;
++			text.h -= 28;
++		}
++		if (i >= 0 && phone_web_label(ui, &ui->controls[i], text, ui->controls[i].text, 4, 0)) return;
+ 		phone_briefing_ink(ui, dialog, -1);
+ 		phone_briefing_ink(ui, dialog, -11);
+ 	} else {
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+index 5dc2900..f1d0ae0 100644
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -9,6 +9,35 @@ int kp_phone_point(const KpCanvas *canvas, KpUi *ui, int32_t *x, int32_t *y, int
+ int kp_phone_credits_input(const KpCanvas *canvas, KpUi *ui, int event, int32_t x, int32_t y);
+
+ #ifdef KP_PHONE_IMPLEMENTATION
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++EM_JS(void, phone_menu_begin, (int w, int h), {
++	Module.kpLauncher?.menuUI?.begin(w, h);
++})
++EM_JS(void, phone_menu_finish, (void), {
++	Module.kpLauncher?.menuUI?.finish();
++})
++EM_JS(int, phone_menu_label, (const uint8_t *text, int x, int y, int w, int h, int style, int scroll), {
++	const menu = Module.kpLauncher?.menuUI;
++	if (!menu) return 0;
++	menu.label(UTF8ToString(text), x, y, w, h, style, scroll);
++	return 1;
++})
++EM_JS(int, phone_menu_missions, (int expansion, int race, int x, int y, int w, int h, int back), {
++	const menu = Module.kpLauncher?.menuUI;
++	return menu ? (menu.missions(expansion, race, x, y, w, h, back) ? 2 : 1) : 0;
++})
++EM_JS(void, phone_menu_mission, (const uint8_t *name, int index, int locked), {
++	Module.kpLauncher.menuUI.mission(UTF8ToString(name), index, locked);
++})
++EM_JS(void, phone_menu_scroll, (void), {
++	Module.kpLauncher.menuUI.restoreScroll();
++})
++#else
++#define phone_menu_begin(w, h) ((void)0)
++#define phone_menu_finish() ((void)0)
++#define phone_menu_label(text, x, y, w, h, style, scroll) 0
++#endif
+ #ifdef KP_PHONE_BRIEFING
+ static int kp_phone_briefing_point(const KpCanvas *, KpUi *, int32_t *, int32_t *, int32_t *);
+ static int kp_phone_briefing_draw(KpCanvas *, KpUi *);
+@@ -198,6 +227,12 @@ int kp_phone_point(const KpCanvas *canvas, KpUi *ui, int32_t *x, int32_t *y, int
+ 	if (!phone_layout(canvas, ui, &p)) return 0;
+ 	if (p.popup >= 0) {
+ 		const KpUiControl *d = &ui->controls[p.popup];
++#ifdef __EMSCRIPTEN__
++		if (kp_ui_menus_history_list(ui, p.popup) >= 0 && d->image) {
++			*x = *y = -1;
++			return 1;
++		}
++#endif
+ 		*x = d->left + (*x - p.window.x) * d->bitmap.w / p.window.w;
+ 		*y = d->top + phone_popup_y(&p, (*y - p.window.y) * d->bitmap.w / p.window.w, 0);
+ 		if (d->bitmap.w == 360 && d->bitmap.h == 200 && *y - d->top >= 147 && *y - d->top < 200)
+@@ -277,6 +312,18 @@ static int phone_control_highlight(const KpUi *ui, const KpUiControl *c)
+ 	return (c->flags & KP_UI_PRESSED) || (!ui->launcher_touch && (c->flags & KP_UI_HOVER));
+ }
+
++static int phone_web_label(KpUi *ui, const KpUiControl *c, PhoneBox slot, const uint8_t *text, int style, int scroll)
++{
++	(void)scroll;
++	if (!text || !*text || slot.w <= 0 || slot.h <= 0) return 0;
++	if (style < 3) {
++		if (c->flags & KP_UI_DISABLED) style = 2;
++		else if (phone_control_highlight(ui, c) ||
++			(ui->launcher_panel == KP_UI_LAUNCHER_HOME && c->id == 2 && c->parent == ui->menus.screen)) style = 1;
++	}
++	return phone_menu_label(text, slot.x, slot.y, slot.w, slot.h, style, scroll);
++}
++
+ static void phone_label(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox slot, int race, int portrait)
+ {
+ 	static const int16_t clip[4] = { 0, 0, 639, 95 };
+@@ -285,6 +332,7 @@ static void phone_label(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox slot
+ 	PhoneBox ink, target;
+ 	int height;
+ 	if (!c->text || !*c->text) return;
++	if (phone_web_label(ui, c, slot, c->text + (race && (c->flags & KP_UI_HOTKEY_PREFIX) != 0), 0, 0)) return;
+ 	memset(surface->pixels, 0, 640 * 96);
+ 	c->clips = -1;
+ 	c->extra[0] = c->extra[1] = 0;
+@@ -373,6 +421,82 @@ static void phone_animation(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox
+ 	phone_blit(out, s, bounds, target, 1);
+ }
+
++static void phone_modeless_labels(KpUi *ui, int dialog, PhoneBox area, int trim_y, int trim_h)
++{
++	const KpUiSurface *s = &ui->controls[dialog].bitmap;
++	int full_h = s->h - trim_h;
++	if (s->w <= 0 || full_h <= 0) return;
++	for (int i = ui->controls[dialog].child; i >= 0; i = ui->controls[i].next) {
++		KpUiControl *c = &ui->controls[i];
++		const uint8_t *label = c->text;
++		int x = c->left, y = c->top, style = 0;
++		PhoneBox slot;
++		if (!(c->flags & KP_UI_VISIBLE) || !label || !*label || !kp_ui_web_modeless_text(ui, c)) continue;
++		if (trim_h && y >= trim_y) y -= trim_h;
++		if ((c->flags & KP_UI_HOTKEY_PREFIX) && *label) label++;
++		if (c->type == 3 || c->type == 4) {
++			x += 5 + (c->type == 3 ? ui->theme.option_size : ui->theme.check_size);
++			style = 4;
++		} else if (ui->menu_depth && c->type == 9) {
++			style = 4;
++		}
++		if (strcmp((const char *)label, "Digital Volume") == 0) label = (const uint8_t *)"Effects Volume";
++		slot = phone_box(area.x + x * area.w / s->w, area.y + y * area.h / full_h,
++			(c->right - x + 1) * area.w / s->w, (c->bottom - c->top + 1) * area.h / full_h);
++		(void)phone_web_label(ui, c, slot, label, style, 0);
++	}
++}
++
++/* Preserve the original popup image and put the text back at display resolution. */
++static int phone_text_popup(KpUiCanvas *out, KpUi *ui, const PhoneLayout *p)
++{
++	const KpUiControl *d = &ui->controls[p->popup];
++	KpUiSurface art = { d->image_w, d->image_h, (uint8_t *)d->image };
++	PhoneBox w = p->window;
++	int i;
++	if (!kp_ui_menus_text_popup(ui, p->popup) || !d->image || art.w != d->bitmap.w || art.h != d->bitmap.h) return 0;
++	for (i = d->child; i >= 0; i = ui->controls[i].next) {
++		const KpUiControl *c = &ui->controls[i];
++		const uint8_t *text = c->text;
++		PhoneBox slot;
++		if (!(c->flags & KP_UI_VISIBLE) || !text || !*text) continue;
++		slot = phone_box(w.x + c->left * w.w / art.w, w.y + c->top * w.h / art.h,
++			(c->right - c->left + 1) * w.w / art.w, (c->bottom - c->top + 1) * w.h / art.h);
++		if ((c->flags & KP_UI_HOTKEY_PREFIX) && *text) text++;
++		if (!phone_web_label(ui, c, slot, text, (c->id == 1 || c->id == 3) ? 0 : 3, 0)) return 0;
++	}
++	phone_blit(out, &art, phone_box(0, 0, art.w, art.h), w, 0);
++	return 1;
++}
++
++#ifdef __EMSCRIPTEN__
++static int phone_missions(KpUiCanvas *out, KpUi *ui, const PhoneLayout *p, uint8_t fill)
++{
++	const KpUiControl *d = &ui->controls[p->popup];
++	PhoneBox safe = p->safe, box;
++	KpUiSurface art = { d->image_w, d->image_h, (uint8_t *)d->image };
++	int back = phone_min(105, safe.h / 6);
++	int list = kp_ui_menus_history_list(ui, p->popup);
++	int result;
++	if (list < 0 || !art.pixels) return 0;
++	box = phone_centre(safe, phone_min(safe.w - 8, 850), phone_min(safe.h - back - 12, 950) + back + 12);
++	box.h -= back + 12;
++	result = phone_menu_missions(ui->menus.expansion, ui->menus.race, box.x, box.y, box.w, box.h, back);
++	if (!result) return 0;
++	phone_blit(out, &art, phone_box(0, 0, art.w, art.h), box, 0);
++	kp_ui_canvas_fill(out, box.x + 9, box.y + 9, box.w - 18, box.h - 18, fill);
++	if (result == 2) {
++		int count = kp_ui_list_count(ui, list);
++		for (int i = 0; i < count; i++)
++			phone_menu_mission(kp_ui_list_text(ui, list, i), i, (kp_ui_list_data(ui, list, i) & 0x80000000u) != 0);
++		phone_menu_scroll();
++	}
++	return 1;
++}
++#else
++#define phone_missions(out, ui, p, fill) 0
++#endif
++
+ static void phone_dialog(KpUiCanvas *out, KpUi *ui, const PhoneLayout *p, uint8_t fill, uint8_t line_colour, uint8_t light)
+ {
+ 	const KpUiSurface *s = &ui->controls[p->popup].bitmap;
+@@ -408,22 +532,7 @@ static void phone_dialog(KpUiCanvas *out, KpUi *ui, const PhoneLayout *p, uint8_
+ 			else to[0] = from[sx];
+ 		}
+ 	}
+-	if (settings) {
+-		int i;
+-		for (i = ui->controls[p->popup].child; i >= 0; i = ui->controls[i].next) {
+-			KpUiControl *item = &ui->controls[i];
+-			PhoneBox slot;
+-			const uint8_t *title;
+-			if (!(item->flags & KP_UI_VISIBLE) || (item->type != 9 && item->type != 11) || !item->text) continue;
+-			slot = phone_box(w.x + item->left * w.w / s->w, w.y + item->top * w.w / s->w,
+-				(item->right - item->left + 1) * w.w / s->w, (item->bottom - item->top + 1) * w.w / s->w);
+-			kp_ui_canvas_fill(out, slot.x, slot.y, slot.w, slot.h, fill);
+-			title = item->text;
+-			if (!strcmp((const char *)title, "Digital Volume")) item->text = (const uint8_t *)"Effects Volume";
+-			phone_label(ui, out, item, phone_centre(slot, slot.w, slot.h * 2), 0, 0);
+-			item->text = title;
+-		}
+-	}
++	if (settings) phone_modeless_labels(ui, p->popup, w, p->trim_y, p->trim_h);
+ }
+
+ #ifdef __EMSCRIPTEN__
+@@ -535,11 +644,12 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 	for (k = 0; k < p.count && !((p.home || p.custom[0].w) && p.popup >= 0); k++) {
+ 		KpUiControl *control = &ui->controls[p.rows[k].control];
+ 		PhoneBox hit = p.rows[k].hit;
++		if (p.popup >= 0 && k == 3) continue;
+ 		if (p.home || p.custom[0].w || k == 3) {
+ 			const uint8_t *label = control->text;
+ 			if (p.custom[0].w && label && *label && (control->flags & KP_UI_HOTKEY_PREFIX)) control->text++;
+ 			phone_panel(out, hit, phone_control_highlight(ui, control), line, light, fill);
+-			phone_label(ui, out, control, hit, 0, p.portrait);
++			if (p.popup < 0) phone_label(ui, out, control, hit, 0, p.portrait);
+ 			control->text = label;
+ 		} else {
+ 			PhoneBox figure = hit, title = hit;
+@@ -559,7 +669,7 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 				figure.x += 6;
+ 			}
+ 			phone_animation(ui, out, control, figure, 1);
+-			phone_label(ui, out, control, title, 1, p.portrait);
++			if (p.popup < 0) phone_label(ui, out, control, title, 1, p.portrait);
+ 		}
+ 	}
+ 	if (p.popup >= 0) {
+@@ -571,7 +681,8 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 			shade[i] = i ? kp_ui_nearest_colour(rgb, NULL, colour[0] / 3, colour[1] / 3, colour[2] / 3) : 0;
+ 		}
+ 		for (i = 0; i < w * h * 2; i += 2) out->next[i] = shade[out->next[i]];
+-		phone_dialog(out, ui, &p, fill, line, light);
++		if (!phone_missions(out, ui, &p, fill) && !phone_text_popup(out, ui, &p))
++			phone_dialog(out, ui, &p, fill, line, light);
+ 	}
+ 	ui->text = saved;
+ 	return 1;

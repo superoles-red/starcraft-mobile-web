@@ -19,7 +19,7 @@ if [ "$(git -C "$src" rev-parse HEAD)" != "$pin" ]; then
   echo "Unexpected revision in $src" >&2
   exit 1
 fi
-patches=(skip-tutorial.patch original-touch-console.patch web-launcher.patch web-safe-area.patch web-menu-backdrop.patch web-home.patch web-responsive.patch web-phone-briefing.patch web-phone-custom.patch web-polish-menus.patch web-save-sync.patch web-polish-dialogs.patch web-history-cinema.patch web-credits-back.patch web-file-controls.patch web-pause-menu.patch web-pause-actions.patch web-mission-speed.patch)
+patches=(skip-tutorial.patch original-touch-console.patch web-launcher.patch web-safe-area.patch web-menu-backdrop.patch web-home.patch web-responsive.patch web-phone-briefing.patch web-phone-custom.patch web-polish-menus.patch web-save-sync.patch web-polish-dialogs.patch web-history-cinema.patch web-credits-back.patch web-file-controls.patch web-pause-menu.patch web-pause-actions.patch web-mission-speed.patch web-menu-type.patch)
 # Build the expected tree in a separate index. Patches may update the same lines in sequence.
 expected=$(mktemp -d "$work/expected.XXXXXX")
 trap 'rm -f "$expected/index" "$expected/index.lock" && rmdir "$expected"' EXIT

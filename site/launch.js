@@ -1,3 +1,4 @@
+import { createGameMenu } from './game-menu.js';
 import { getLibrary, importLibrary } from './local-library.js';
 import { applyGameUpdate, createGameFiles, missionPattern, recoverImportedProgress, saveDetails, saveIdentity } from './game-files.js';
 
@@ -272,6 +273,7 @@ async function launch(mission = '') {
     unlocked: progress.unlocked,
     completed: progress.completed,
     briefing: true,
+    menuUI: createGameMenu(canvas),
     safeArea: refreshViewport(),
     onPrefsReady(fs) {
       try {
