@@ -9,3 +9,6 @@ __pycache__/
 *.exe
 *.zip
 *.data
+
+# Game data stays on the device.
+site/library/

@@ -19,7 +19,8 @@ if [ "$(git -C "$src" rev-parse HEAD)" != "$pin" ]; then
   echo "Unexpected revision in $src" >&2
   exit 1
 fi
-for patch in skip-tutorial.patch original-touch-console.patch; do
+patches=(skip-tutorial.patch original-touch-console.patch web-launcher.patch)
+for patch in "${patches[@]}"; do
   if git -C "$src" apply --check "$patch_dir/$patch" 2>/dev/null; then
     git -C "$src" apply "$patch_dir/$patch"
   elif ! git -C "$src" apply --reverse --check "$patch_dir/$patch" 2>/dev/null; then
@@ -27,8 +28,17 @@ for patch in skip-tutorial.patch original-touch-console.patch; do
     exit 1
   fi
 done
-# git orders these source files by path, with the SDL touch patch last.
-if ! git -C "$src" diff --binary HEAD | cmp -s - <(cat "$patch_dir/skip-tutorial.patch" "$patch_dir/original-touch-console.patch"); then
+# Several patches edit the same file. Compare the working tree against their combined result.
+expected=$(mktemp -d "$work/expected.XXXXXX")
+trap 'rm -f "$expected/index" "$expected/index.lock" && rmdir "$expected"' EXIT
+if ! (
+  export GIT_INDEX_FILE="$expected/index"
+  git -C "$src" read-tree HEAD || exit 1
+  for patch in "${patches[@]}"; do
+    git -C "$src" apply --cached "$patch_dir/$patch" || exit 1
+  done
+  git -C "$src" diff --quiet
+); then
   echo "Unexpected changes in $src" >&2
   exit 1
 fi

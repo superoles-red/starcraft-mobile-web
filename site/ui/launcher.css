@@ -1,0 +1,235 @@
+#launcher {
+  --accent: #a7eff9;
+  --muted: #9db3c7;
+  --edge: rgba(170, 207, 235, .22);
+  position: fixed;
+  inset: 0;
+  isolation: isolate;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  align-items: center;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color-scheme: dark;
+  color: #f4f9ff;
+  background: #070d17;
+  font-family: 'Avenir Next', 'Segoe UI', system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#launcher[hidden], #launcher [hidden] { display: none; }
+#launcher *, #launcher *::before, #launcher *::after { box-sizing: border-box; }
+#launcher :is(h1, h2, p) { margin: 0; }
+#launcher :is(button, select) { font: inherit; color: inherit; touch-action: manipulation; cursor: pointer; }
+#launcher :is(button, select):disabled { opacity: .48; cursor: default; }
+#launcher :is(button, select):focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+
+#launcher .lc-scene {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  background:
+    linear-gradient(90deg, transparent 20%, #070d1733 46%, #070d17 78%),
+    radial-gradient(ellipse at 3% 75%, #256179 0, #133349 28%, transparent 58%),
+    radial-gradient(ellipse at 40% 0%, #151d37, transparent 65%);
+}
+
+#launcher .lc-scene::before, #launcher .lc-scene::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+
+#launcher .lc-scene::before {
+  inset: 0;
+  background:
+    radial-gradient(circle at 11% 18%, #fff9 0 1px, transparent 1.5px) 0 0 / 291px 217px,
+    radial-gradient(circle at 27% 56%, #d9ebfd99 .5px, transparent 1px) 0 0 / 131px 117px,
+    radial-gradient(circle at 73% 29%, #b9e2ff80 .6px, transparent 1px) 0 0 / 95px 133px,
+    radial-gradient(circle at 37% 92%, #a7dbff60 .5px, transparent 1px) 0 0 / 143px 81px;
+  mask-image: linear-gradient(90deg, black 20%, transparent 82%);
+}
+
+#launcher .lc-scene::after {
+  width: 110vw;
+  aspect-ratio: 1;
+  left: -64vw;
+  top: 58%;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 67% 1%, #63daed3d, transparent 21%),
+    repeating-linear-gradient(157deg, #0d253312 0 2px, #20406109 3px 5px, transparent 6px 12px),
+    radial-gradient(circle, #03080f 59%, #09182a 67%, #183347 69%, #73cde2 70.3%, #ddfcff 70.7%);
+  box-shadow: 0 -2px 4px #eefeff, 1px -6px 18px #6ce3f38c, 4px -16px 68px #5da8da80;
+  transform: rotate(-8deg);
+}
+
+#launcher[data-page=section] .lc-scene::after { top: 75%; }
+
+#launcher .lc-heading {
+  min-width: 0;
+  padding: 28px 3vw 28px max(6vw, env(safe-area-inset-left));
+  text-shadow: 0 2px 22px #08101c;
+}
+
+#launcher .lc-context {
+  color: var(--accent);
+  font-weight: 650;
+  font-size: clamp(11px, 1vw, 14px);
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+
+#launcher .lc-title {
+  margin-top: .17em;
+  font-size: clamp(36px, 5.45vw, 92px);
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: -.045em;
+  text-wrap: balance;
+  outline: none;
+}
+#launcher[data-page=home] .lc-title { text-transform: uppercase; letter-spacing: .01em; }
+
+#launcher .lc-back {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin: 0 0 clamp(12px, 4vh, 42px);
+  padding: 0 12px 0 3px;
+  background: transparent;
+  border: none;
+  font-size: 16px;
+}
+
+#launcher .lc-controls {
+  min-width: 0;
+  width: min(100%, 610px);
+  justify-self: start;
+  max-height: 100vh;
+  max-height: 100dvh;
+  overflow-y: auto;
+  padding: max(24px, env(safe-area-inset-top)) max(5.5vw, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) 2vw;
+  scrollbar-width: thin;
+  scrollbar-color: #375672 transparent;
+}
+#launcher .lc-body { display: grid; gap: clamp(9px, 1.45vh, 15px); }
+#launcher .lc-subtitle { font-size: clamp(26px, 3vw, 38px); line-height: 1.15; letter-spacing: -.025em; }
+#launcher .lc-note, #launcher .lc-hint, #launcher .lc-status {
+  font-size: clamp(14px, 1.35vw, 17px);
+  line-height: 1.45;
+  color: #bbcbda;
+  overflow-wrap: anywhere;
+}
+#launcher .lc-note { margin-bottom: 12px; }
+#launcher .lc-hint { margin-top: 12px; color: var(--accent); }
+#launcher .lc-status { margin-top: 16px; color: #dfedf7; }
+
+#launcher .lc-action, #launcher .lc-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  gap: 14px;
+  min-height: clamp(54px, 8vh, 76px);
+  padding: 14px clamp(16px, 1.7vw, 26px);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  text-align: left;
+  background: linear-gradient(105deg, #1a2c40ce, #101c2bd9);
+  transition: border-color .15s, background-color .15s;
+}
+#launcher .lc-action::after, #launcher .lc-back::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border: solid currentColor;
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+  opacity: .78;
+}
+#launcher .lc-back::before { transform: rotate(-135deg); }
+#launcher .lc-copy { display: grid; gap: 2px; min-width: 0; }
+#launcher .lc-label { font-size: clamp(16px, 1.55vw, 21px); font-weight: 600; line-height: 1.24; overflow-wrap: anywhere; }
+#launcher .lc-detail { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+#launcher .lc-primary { color: #0a2432; background: var(--accent); border-color: transparent; }
+#launcher .lc-primary .lc-detail { color: #285363; }
+#launcher .lc-secondary {
+  min-height: 44px;
+  color: var(--muted);
+  padding: 8px 0;
+  border-color: transparent;
+  background: none;
+  justify-content: flex-start;
+}
+#launcher .lc-secondary .lc-label { font-weight: 500; font-size: 15px; }
+#launcher .lc-import::after { display: none; }
+#launcher .lc-import { justify-content: center; }
+#launcher .lc-field { color: var(--muted); font-size: 15px; }
+#launcher .lc-select {
+  flex: none;
+  padding: 6px 0;
+  font-size: 16px;
+  max-width: 60%;
+  color: #fff;
+  background: #111f30;
+  border: none;
+  border-radius: 4px;
+}
+
+@media (hover:hover) {
+  #launcher .lc-action:enabled:hover { border-color: var(--accent); }
+  #launcher .lc-primary:enabled:hover { background: #d2faff; }
+  #launcher :is(.lc-secondary, .lc-back):enabled:hover { border-color: transparent; color: var(--accent); }
+}
+#launcher .lc-action:enabled:active { filter: brightness(1.15); }
+
+@media (orientation:portrait), (max-width:600px) and (min-height:500px) {
+  #launcher {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-content: start;
+    padding: max(24px, env(safe-area-inset-top)) 0 max(24px, env(safe-area-inset-bottom));
+  }
+  #launcher .lc-scene {
+    background: radial-gradient(ellipse at 22% 35%, #17465e, transparent 60%), #070d17;
+  }
+  #launcher .lc-scene::after { top: clamp(116px, 55vh - 180px, 340px); width: 268vw; left: -98vw; }
+  #launcher[data-page=section] .lc-scene::after { top: 180px; }
+  #launcher .lc-scene::before { mask-image: linear-gradient(black, transparent 72%); }
+  #launcher .lc-heading, #launcher .lc-controls {
+    width: min(100%, 540px);
+    margin-inline: auto;
+    padding-inline: max(6vw, env(safe-area-inset-left), env(safe-area-inset-right));
+  }
+  #launcher .lc-heading { padding-block: clamp(8px, 20vh - 100px, 86px) clamp(48px, 30vh - 90px, 190px); }
+  #launcher[data-page=section] .lc-heading { padding-block: 0 32px; }
+  #launcher .lc-title { font-size: clamp(36px, 10.4vw, 62px); }
+  #launcher .lc-controls { max-height: none; padding-block: 12px; overflow-y: visible; }
+  #launcher .lc-back { margin-bottom: 12px; }
+  #launcher .lc-action { min-height: 58px; }
+  #launcher .lc-secondary { min-height: 44px; }
+  #launcher .lc-field { background: #122335; }
+}
+
+@media (orientation:landscape) and (max-height:520px) {
+  #launcher { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
+  #launcher .lc-heading { padding: 14px 3vw 14px max(4.5vw, env(safe-area-inset-left)); }
+  #launcher .lc-title { font-size: clamp(28px, 5.1vw, 50px); }
+  #launcher .lc-back { margin-bottom: 10px; }
+  #launcher .lc-controls {
+    padding-block: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-bottom));
+    padding-right: max(4vw, env(safe-area-inset-right));
+  }
+  #launcher .lc-body { gap: 8px; }
+  #launcher .lc-action, #launcher .lc-field { min-height: 46px; padding: 9px 14px; }
+  #launcher .lc-label { font-size: 16px; }
+  #launcher .lc-secondary { min-height: 44px; padding: 7px; }
+  #launcher .lc-note, #launcher .lc-hint, #launcher .lc-status { font-size: 14px; }
+  #launcher .lc-hint, #launcher .lc-status { margin-top: 6px; }
+}

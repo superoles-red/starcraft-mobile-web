@@ -1,0 +1,421 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index fb91da5..a09b03a 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -27,6 +27,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#endif
+ 
+ #define RESULT_DEFEAT 2 /* KP_EVENT_GAME_RESULT's */
+ #define RESULT_VICTORY 3
+@@ -115,6 +118,61 @@ static const char *current_name(const KpFlow *f)
+ 	return e ? e->name : "?";
+ }
+ 
++#ifdef __EMSCRIPTEN__
++/* Optional page integration. A control character keeps this private, profile-independent slot out of the
++ * named saves UI. Its bytes use exactly the normal save format and identity checks. */
++#define WEB_SLOT "\001launcher"
++EM_JS(void, launcher_event, (const char *event, const char *name, int value, const char *extra), {
++	const l = Module.kpLauncher;
++	const args = [UTF8ToString(event), UTF8ToString(name), value, UTF8ToString(extra)];
++	const emit = () => l.onEvent(...args);
++	if (args[0] === 'exit' && l._commit) l._commit.then(emit);
++	else emit();
++})
++
++EM_JS(int, launcher_option, (const char *key), {
++	const l = Module.kpLauncher;
++	return l && (!key || l[UTF8ToString(key)]) ? 1 : 0;
++})
++
++EM_JS(void, launcher_mark, (const char *name, int requested), {
++	const l = Module.kpLauncher;
++	l.saveRequested = false;
++	l._slot = name ? [UTF8ToString(name), requested] : null;
++})
++
++EM_JS(int, launcher_race, (int index), {
++	const l = Module.kpLauncher;
++	if (index >= 0 && Array.isArray(l.opponents) && index >= l.opponents.length) return 7;
++	const race = index < 0 ? l.race : (l.opponents || [])[index];
++	return race === 0 || race === 1 || race === 2 ? race : 6;
++})
++
++static void launcher_end(KpFlow *f, const char *error)
++{
++	if (f->launcher_ended) return;
++	f->launcher_ended = 1;
++	launcher_event(error ? "error" : "exit", current_name(f), 0, error ? error : "");
++}
++
++/* Preview the engine's next step on copies. The real campaign advances in its usual result dialog. */
++static void launcher_result(KpFlow *f)
++{
++	char next[64] = "";
++	if (f->has_run && f->result == RESULT_VICTORY) {
++		KpCampaignRun run = f->run;
++		KpCampaignProfile progress = *kp_profile_progress(f->profile);
++		KpCampaignStep step;
++		int count;
++		int64_t ids[KP_APP_STEP_CINEMATICS];
++		kp_campaign_after_game(&f->data->campaign, &run, &progress, f->result,
++			(const char *)f->session->g->trig.next_scenario, &step, ids, &count, KP_APP_STEP_CINEMATICS);
++		if (step.kind == KP_CAMPAIGN_STEP_MISSION) kp_campaign_mission_name(&f->data->campaign, step.mission, next, sizeof next);
++	}
++	launcher_event("result", current_name(f), f->result, next);
++}
++#endif
++
+ static void stop(KpFlow *f, const char *what)
+ {
+ 	say(f, "play %s: stopped: %s", current_name(f), what);
+@@ -125,6 +183,12 @@ static void pref_path(const KpFlow *f, const char *file, char *out, size_t size)
+ /* The file of the logged-in ID's save name (the original's save\<ID>\<name>). */
+ static void save_file(const KpFlow *f, const char *name, char *out, size_t size)
+ {
++#ifdef __EMSCRIPTEN__
++	if (f->launcher && strcmp(name, WEB_SLOT) == 0) {
++		snprintf(out, size, "launcher.kpsave");
++		return;
++	}
++#endif
+ 	kp_save_file_name(kp_profile_save_owner(f->profile), name, out, size);
+ }
+ 
+@@ -2242,6 +2306,12 @@ static int start_hud(KpFlow *f, int from_save, char *err, size_t err_size)
+ 	/* the game's palette from its console's first frame (a glue screen's stays until then) */
+ 	if (f->has_screen_palette) f->host.palette(f->host.ctx, kp_palette_rgb(&f->screen_palette));
+ 	f->game_started_at = now(f);
++#ifdef __EMSCRIPTEN__
++	if (f->launcher) {
++		f->launcher_save_at = now(f) + 5;
++		if (!from_save) launcher_event("playing", current_name(f), 0, "");
++	}
++#endif
+ 	return f->seats.count ? seat_consoles(f, from_save, err, err_size) : 0;
+ }
+ 
+@@ -2553,6 +2623,9 @@ static int build_scene(KpFlow *f, char *err, size_t err_size)
+ 			snprintf(err, err_size, "the ready room: %s", f->ui->error);
+ 			return -1;
+ 		}
++#ifdef __EMSCRIPTEN__
++		if (f->launcher) launcher_event("briefing", current_name(f), 0, "");
++#endif
+ 	} else if (start_hud(f, 0, err, err_size) != 0) {
+ 		return -1;
+ 	}
+@@ -2607,6 +2680,9 @@ static void mission_wait(KpFlow *f)
+ 	int ready = f->host.mission_files(f->host.ctx, &f->data->missions[f->current], err, sizeof err);
+ 	if (ready == 0 || start_current(f, ready, err, sizeof err) == 0) return;
+ 	say(f, "play %s: %s", f->data->missions[f->current].name, err);
++#ifdef __EMSCRIPTEN__
++	if (f->launcher) { launcher_end(f, err); return; }
++#endif
+ 	if (f->glue_on) kp_glue_menus(&f->glue, KP_GLUE_MAIN);
+ 	else f->host.quit(f->host.ctx);
+ }
+@@ -2647,8 +2723,8 @@ static int save_game_to(KpFlow *f, const char *path, int campaign, const char *f
+ 	}
+ 	k = kp_write_file_atomic(path, bytes, size, &err);
+ 	free(bytes);
+-	f->host.sync_files(f->host.ctx);
+-	if (k != 0) snprintf(why, why_size, "%s", err.msg);
++	if (k == 0) f->host.sync_files(f->host.ctx);
++	else snprintf(why, why_size, "%s", err.msg);
+ 	return k;
+ }
+ 
+@@ -2659,6 +2735,27 @@ static int save_game(KpFlow *f, const char *file, char *why, size_t why_size)
+ 	return save_game_to(f, path, 1, NULL, NULL, 0, why, why_size);
+ }
+ 
++#ifdef __EMSCRIPTEN__
++/* Save between frames, after the ordinary save/load queue. Only acknowledge a successful IndexedDB commit.
++ * Never replace the last good slot with a briefing, an uninitialised load or an ended game. */
++static void launcher_save(KpFlow *f, int exiting)
++{
++	char file[KP_SAVE_FILE_NAME], why[256];
++	int requested;
++	if (!f->hud_on || f->launcher_ended || !f->session || !f->session->g || f->session->failed || f->result ||
++		f->pending_load[0] || f->pending_save[0] || f->net_game || f->playing_replay || f->fatal_held) return;
++	requested = launcher_option("saveRequested");
++	if (!exiting && !requested && now(f) < f->launcher_save_at) return;
++	f->launcher_save_at = now(f) + 45;
++	launcher_mark(current_name(f), requested);
++	save_file(f, WEB_SLOT, file, sizeof file);
++	if (save_game(f, file, why, sizeof why) != 0) {
++		launcher_mark(NULL, 0);
++		launcher_event("save-error", current_name(f), requested, why);
++	}
++}
++#endif
++
+ /* Whether the game in play is a network game still in Storm's game: its saves are the network's (kp_netsave.h). */
+ static int net_saves(const KpFlow *f) { return f->net_game && !f->net_left && f->netplay && f->netplay->game_on; }
+ 
+@@ -3095,7 +3192,7 @@ int kp_flow_play_map(KpFlow *f, const char *path, const char *template_name, cha
+ 	const char *file = last_part(path);
+ 	const KpTemplate *t = NULL;
+ 	int64_t races[KP_CUSTOM_RACES];
+-	int k, melee;
++	int k, melee, local;
+ 	for (k = 0; k < f->data->templates.count && t == NULL; k++) {
+ 		if (kp_compare_nocase(f->data->templates.list[k].name, name) == 0) t = &f->data->templates.list[k];
+ 	}
+@@ -3107,7 +3204,14 @@ int kp_flow_play_map(KpFlow *f, const char *path, const char *template_name, cha
+ 	 * computer in each other slot, all Random; another template's slots as the map has them */
+ 	melee = t->record[KP_TEMPLATE_VICTORY] == KP_VICTORY_MELEE;
+ 	for (k = 0; k < KP_CUSTOM_RACES; k++) races[k] = melee ? KP_RACE_RANDOM : KP_RACE_NONE;
+-	if (custom_lobby(f, path, file, t->record, melee ? KP_RACE_RANDOM : KP_RACE_NONE, races, err, err_size) != 0) {
++	local = melee ? KP_RACE_RANDOM : KP_RACE_NONE;
++#ifdef __EMSCRIPTEN__
++	if (f->launcher && melee) {
++		local = launcher_race(-1);
++		for (k = 0; k < KP_CUSTOM_RACES; k++) races[k] = launcher_race(k);
++	}
++#endif
++	if (custom_lobby(f, path, file, t->record, local, races, err, err_size) != 0) {
+ 		return -1;
+ 	}
+ 	say(f, "custom %s: %s at once", file, t->name);
+@@ -3249,6 +3353,9 @@ static void save_requests(KpFlow *f)
+ 			/* another mission's save: its game */
+ 			if (start_saved_game(f, name, 1, why2, sizeof why2) == 0) continue;
+ 			say(f, "load failed: %s", why);
++#ifdef __EMSCRIPTEN__
++			if (f->launcher && strcmp(name, WEB_SLOT) == 0) { launcher_end(f, why); return; }
++#endif
+ 			if (f->playing && f->hud_on) kp_ui_load_failed(f->ui); /* the player is told (check_save let it through) */
+ 			if (!f->playing) { /* the game went with the other mission's failed start: its campaign's menu */
+ 				say(f, "load: %s", why2);
+@@ -3257,6 +3364,12 @@ static void save_requests(KpFlow *f)
+ 			}
+ 		} else {
+ 			say(f, "loaded %s", name);
++#ifdef __EMSCRIPTEN__
++			if (f->launcher) {
++				launcher_event("loaded", current_name(f), 0, "");
++				launcher_event("playing", current_name(f), 0, "");
++			}
++#endif
+ 		}
+ 	}
+ }
+@@ -3348,6 +3461,9 @@ static void leave_game(KpFlow *f)
+ 
+ static void leave_glue_game(KpFlow *f, int state)
+ {
++#ifdef __EMSCRIPTEN__
++	if (f->launcher) { launcher_end(f, NULL); return; }
++#endif
+ 	leave_game(f);
+ 	kp_glue_menus(&f->glue, state);
+ }
+@@ -3404,6 +3520,9 @@ static void custom_next(KpFlow *f)
+ 
+ static void score_next(KpFlow *f)
+ {
++#ifdef __EMSCRIPTEN__
++	if (f->launcher) { launcher_end(f, NULL); return; }
++#endif
+ 	if (f->net_game) {
+ 		/* RunScoreScreen 0x461940 in multiplayer: OK goes back by the provider (SetGlueStateFromProvider 0x457e50),
+ 		 * any other result (the glue's exit) to the main menu */
+@@ -3546,7 +3665,12 @@ static void game_events(KpFlow *f)
+ 			f->pending_save_id = (uint32_t)e.a;
+ 		}
+ 		else if (e.kind == KP_EVENT_LOAD_GAME && e.text) snprintf(f->pending_load, sizeof f->pending_load, "%s", e.text);
+-		else if (e.kind == KP_EVENT_GAME_RESULT) f->result = (int)e.a;
++		else if (e.kind == KP_EVENT_GAME_RESULT) {
++			f->result = (int)e.a;
++#ifdef __EMSCRIPTEN__
++			if (f->launcher) launcher_result(f);
++#endif
++		}
+ 	}
+ }
+ 
+@@ -3899,6 +4023,9 @@ static void hud_frame(KpFlow *f, int ticks)
+ 	exit = ui->game_exit;
+ 	if (exit == KP_UI_EXIT_PROGRAM || exit == KP_UI_EXIT_QUIT_MISSION || exit == KP_UI_EXIT_RESTART) {
+ 		/* the in-game menus' Exit Program, Quit Mission, Restart (no result) */
++#ifdef __EMSCRIPTEN__
++		if (f->launcher && exit != KP_UI_EXIT_RESTART) launcher_save(f, 1);
++#endif
+ 		kp_ui_end_game(ui);
+ 		net_game_end(f);
+ 		save_last_replay(f);
+@@ -4003,6 +4130,9 @@ static void start_over(KpFlow *f);
+ 
+ void kp_flow_frame(KpFlow *f)
+ {
++#ifdef __EMSCRIPTEN__
++	if (f->launcher_ended) return;
++#endif
+ 	tell_missing_glyphs(f);
+ 	if (f->waiting) mission_wait(f);
+ 	if (f->cine_then.kind != THEN_NONE && !f->host.cine_active(f->host.ctx)) cine_continue(f); /* the cinematics ended */
+@@ -4025,6 +4155,9 @@ void kp_flow_frame(KpFlow *f)
+ 	if (f->playing && f->session && f->session->g) save_requests(f);
+ 	kp_flow_clamp_camera(f);
+ 	if (f->playing && f->world) game_frame(f);
++#ifdef __EMSCRIPTEN__
++	if (f->launcher && f->playing) launcher_save(f, 0);
++#endif
+ 	if (!f->hud_on && !kp_flow_glue_active(f)) f->host.canvas(f->host.ctx, NULL);
+ 	/* colour cycles run on real time; not while a glue screen's palette shows */
+ 	if (f->has_screen_palette && !kp_flow_glue_active(f)) {
+@@ -4503,11 +4636,32 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
+ 	/* an older profile's saves' files get their names of now, once: before schema 3 their IDs', before 7 the UTF-8 name's */
+ 	if (kp_profile_rename_old_saves(f->profile, rename_old_save, f)) f->host.save_profile(f->host.ctx);
+ 	kp_glue_saves(f->ui, f->profile);
++#ifdef __EMSCRIPTEN__
++	f->launcher = launcher_option(NULL);
++	if (f->launcher) {
++		f->ui->single_slot = 1;
++		kp_glue_init(&f->glue, f->ui, f->profile, now_ms(f));
++		f->glue_on = 1;
++		f->ui->menus.expansion = launcher_option("expansion");
++		if (launcher_option("resume")) return kp_flow_load_saved(f, WEB_SLOT, err, err_size);
++	}
++#endif
+ 	if (f->flags->mission[0]) {
+ 		int k;
+ 		for (k = 0; k < f->data->mission_count; k++) {
+ 			if (strcmp(f->data->missions[k].name, f->flags->mission) == 0) {
+ 				if (!f->flags->play) f->flags->play = 1;
++#ifdef __EMSCRIPTEN__
++				if (f->launcher && launcher_option("briefing")) {
++					KpCampaignRun run;
++					const KpCampaign *c = &f->data->campaign;
++					if (kp_campaign_run_of_mission(c, f->data->missions[k].index, &run)) {
++						const KpCampaignRow *row = kp_campaign_row(c, run.row);
++						f->ui->menus.expansion = run.expansion;
++						if (row) f->glue_room = row->race == 0 ? 8 : row->race == 1 ? 7 : 9;
++					}
++				}
++#endif
+ 				return kp_flow_start_mission(f, k, err, err_size);
+ 			}
+ 		}
+diff --git a/native/kp_app/kp_flow.h b/native/kp_app/kp_flow.h
+index 3b4c2a2..21b2cd0 100644
+--- a/native/kp_app/kp_flow.h
++++ b/native/kp_app/kp_flow.h
+@@ -176,6 +176,10 @@ struct KpNetPlay;
+ 
+ typedef struct KpFlow {
+ 	KpFlowHost host;
++#ifdef __EMSCRIPTEN__
++	int launcher, launcher_ended;
++	double launcher_save_at;
++#endif
+ 	/* what the product loaded for every game (not owned; set before kp_flow_init): the original data (ADR 0018: the
+ 	 * missions' catalog, the data set's DAT each game copies, the shared game data, the campaign, the interface's
+ 	 * data) and the saves' identity */
+diff --git a/native/kp_app/sdl/kp_app_files.c b/native/kp_app/sdl/kp_app_files.c
+index dd0fceb..6be2833 100644
+--- a/native/kp_app/sdl/kp_app_files.c
++++ b/native/kp_app/sdl/kp_app_files.c
+@@ -340,7 +340,23 @@ void kp_app_sync_files(KpApp *a)
+ {
+ 	(void)a;
+ #ifdef __EMSCRIPTEN__
+-	EM_ASM(FS.syncfs(false, function(err) { if (err) console.error("syncfs: " + err); }););
++	EM_ASM({
++		const l = Module.kpLauncher;
++		if (!l) { FS.syncfs(false, err => { if (err) console.error("syncfs: " + err); }); return; }
++		/* IDBFS syncs the whole mount. Queue writes, including the engine's profile and replay writes. */
++		const slot = l._slot;
++		l._slot = null;
++		const sync = () => new Promise((resolve, reject) => {
++			if (l._prefError) reject(l._prefError);
++			else FS.syncfs(false, err => err ? reject(err) : resolve());
++		});
++		l._commit = (l._commit || Promise.resolve()).then(sync).then(() => {
++			if (slot) l.onEvent('saved', slot[0], slot[1], "");
++		}, err => {
++			if (slot) l.onEvent('save-error', slot[0], slot[1], String(err));
++			else console.error('syncfs: ' + err);
++		});
++	});
+ #endif
+ }
+ 
+diff --git a/native/kp_app/sdl/kp_app_main.c b/native/kp_app/sdl/kp_app_main.c
+index ba75aea..b3d7ddc 100644
+--- a/native/kp_app/sdl/kp_app_main.c
++++ b/native/kp_app/sdl/kp_app_main.c
+@@ -551,7 +551,11 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv)
+ 		FS.mkdir('/prefs');
+ 		FS.mount(IDBFS, {}, '/prefs');
+ 		Module.kp_synced = 0;
+-		FS.syncfs(true, function(err) { Module.kp_synced = 1; if (err) console.error('syncfs: ' + err); });
++		FS.syncfs(true, function(err) {
++			if (err && Module.kpLauncher) Module.kpLauncher._prefError = err;
++			Module.kp_synced = 1;
++			if (err) console.error('syncfs: ' + err);
++		});
+ 		/* a lost WebGL context (the tab in the background, the GPU process restarted): restorable once its default
+ 		   is prevented; kp_context 1 lost, 2 restored */
+ 		Module.kp_context = 0;
+@@ -683,6 +687,12 @@ static SDL_AppResult start_failed(Main *m)
+ 	KpApp *a = &m->app;
+ 	m->failed = 1;
+ 	SDL_Log("%s", m->error);
++#ifdef __EMSCRIPTEN__
++	if (EM_ASM_INT(return Module.kpLauncher ? 1 : 0;)) {
++		EM_ASM(Module.kpLauncher.onEvent('error', "", 0, UTF8ToString($0));, m->error);
++		return SDL_APP_FAILURE;
++	}
++#endif
+ 	if (a->script) { /* its mission is checked here, against the loaded list */
+ 		kp_dev_line("script: %s", m->error);
+ 		m->code = KP_SCRIPT_EXIT_REFUSED;
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index f283e98..6c21fc7 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -1597,6 +1597,7 @@ struct KpUi {
+ 	uint8_t result_open, result_answered; /* 0x6ca73c, 0x6ca734: a result dialog shown, answered (the answer is
+ 	                                       * forgotten at a new game's console, kp_ui_hud_create) */
+ 	uint8_t result_kind;             /* the result it shows (KP_EVENT_GAME_RESULT's a) */
++	uint8_t single_slot;             /* host handles saving and resuming, without the named save dialogs */
+ 	uint8_t menu_depth;              /* 0x671a81: the in-game menus' nesting */
+ 	struct {                         /* the in-game message boxes (okcancel.cpp) */
+ 		char text[KP_UI_POPUP_TEXT], wait[KP_UI_POPUP_TEXT]; /* 0x675050, 0x675054 */
+diff --git a/native/kp_core/src/ui/kp_ui_gamemenu.c b/native/kp_core/src/ui/kp_ui_gamemenu.c
+index 60cfd0e..eb66524 100644
+--- a/native/kp_core/src/ui/kp_ui_gamemenu.c
++++ b/native/kp_core/src/ui/kp_ui_gamemenu.c
+@@ -187,6 +187,12 @@ static void init_menu(KpUi *ui, int32_t dialog)
+ 		quit_label(ui, dialog);
+ 	}
+ 	if ((ui->game->w->replay || ui->menus.multiplayer) && handler_of(ui) == game_menu_handler) network_game_menu(ui, dialog);
++	if (ui->single_slot && handler_of(ui) == game_menu_handler) {
++		int32_t save = kp_ui_find_control(ui, dialog, ID_SAVE);
++		int32_t load = kp_ui_find_control(ui, dialog, ID_LOAD);
++		if (save >= 0) kp_ui_set_enabled(ui, save, 0);
++		if (load >= 0) kp_ui_set_enabled(ui, load, 0);
++	}
+ 	if (handler_of(ui) == quit_mission_handler) hide(ui, dialog, ID_OBSERVER);
+ 	if (handler_of(ui) == options_menu_handler && !ui->menus.multiplayer) hide(ui, dialog, ID_NETWORK);
+ 	ui->menu_depth++;
+diff --git a/native/kp_core/src/ui/kp_ui_saveload.c b/native/kp_core/src/ui/kp_ui_saveload.c
+index ea1795a..c0f9703 100644
+--- a/native/kp_core/src/ui/kp_ui_saveload.c
++++ b/native/kp_core/src/ui/kp_ui_saveload.c
+@@ -578,6 +578,7 @@ int kp_ui_save_cooled(const KpUi *ui)
+ 
+ void kp_ui_save_dialog(KpUi *ui, int load)
+ {
++	if (ui->single_slot) return; /* also covers the Alt+S / Alt+L accelerators */
+ 	/* OpenSaveGameDialog 0x49b0b0 (the lowest active player, no tournament, a network game's cooldown, no replay) and
+ 	 * OpenLoadGameDialog 0x49af50 (a single player's outside a replay) */
+ 	if (load ? ui->menus.multiplayer || ui->game->w->replay

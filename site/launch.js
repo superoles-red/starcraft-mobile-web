@@ -1,266 +1,287 @@
-import { showProgress, hideProgress } from './ui/progress.js';
+import { getLibrary, importLibrary } from './local-library.js';
+import { showLauncher, hideLauncher, setLauncherStatus } from './ui/launcher.js';
 
-const picker = document.getElementById('library');
 const canvas = document.getElementById('canvas');
+const leave = document.getElementById('leave-game');
 const coreName = 'koprulu-core.mpq';
 const packPath = 'generated/repack/';
-const archiveName = /^koprulu-[a-z0-9-]+\.mpq$/;
-const localHost = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
-const files = new Map();
-let engineLoaded = false;
 const params = new URLSearchParams(location.search);
-const progress = document.getElementById('install-progress');
-let retry = null;
+const localHost = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+const progressKey = 'starcraft-mobile.launcher';
+const raceNumber = { zerg: 0, terran: 1, protoss: 2 };
+const races = Object.keys(raceNumber);
+const missionPattern = /^koprulu-(exp)?(terran|zerg|protoss)-(\2\d{2}[a-z]?|tutorial|bonus)\.mpq$/;
+let library;
 let registration;
-
-function retryInstall() {
-  if (!retry) return;
-  const action = retry;
-  retry = null;
-  progress.removeAttribute('tabindex');
-  progress.setAttribute('role', 'status');
-  action().catch(showFailure);
+let busy = false;
+let checking = true;
+let progress;
+try {
+  progress = JSON.parse(localStorage.getItem(progressKey)) || {};
+} catch {
+  progress = {};
 }
-progress.addEventListener('click', retryInstall);
-progress.addEventListener('keydown', event => {
-  if (event.key === 'Enter' || event.key === ' ') {
-    event.preventDefault();
-    retryInstall();
-  }
-});
-window.addEventListener('online', retryInstall);
+progress.completed ??= [];
+progress.unlocked ??= [];
 
-// Only the requesting tab supplies files to its service worker. No upload or persistent copy.
-navigator.serviceWorker?.addEventListener('message', event => {
-  if (event.data?.type === 'read-archive') {
-    // A missing file in an explicitly selected folder must never fall back to a different library.
-    event.ports[0]?.postMessage(files.size ? (files.get(event.data.name) ?? false) : null);
-  }
-});
+function updateProgress() {
+  localStorage.setItem(progressKey, JSON.stringify(progress));
+}
 
 async function enableWorker() {
   const workers = navigator.serviceWorker;
-  if (!workers) throw new Error('Service workers unavailable');
-  // Reopening an installed copy must work immediately even with the network down.
-  registration ??= await workers.getRegistration('./');
+  if (!workers) throw new Error('Откройте приложение по HTTPS или на localhost.');
+  registration = await workers.getRegistration('./');
   if (!registration?.active || !workers.controller) {
     registration = await workers.register('./local-files.js', { scope: './', updateViaCache: 'none' });
     if (!workers.controller) {
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => finish(new Error('Installation timed out')), 120000);
-        const worker = registration.installing || registration.waiting;
-        function finish(error) {
+        const timer = setTimeout(() => {
+          workers.removeEventListener('controllerchange', controlled);
+          reject(new Error('Оболочка не загрузилась. Обновите страницу и повторите.'));
+        }, 20000);
+        function controlled() {
+          if (!workers.controller) return;
           clearTimeout(timer);
           workers.removeEventListener('controllerchange', controlled);
-          worker?.removeEventListener('statechange', changed);
-          if (error) reject(error);
-          else resolve();
-        }
-        function controlled() { if (workers.controller) finish(); }
-        function changed() {
-          if (worker?.state === 'redundant' && !workers.controller) finish(new Error('Shell download interrupted'));
+          resolve();
         }
         workers.addEventListener('controllerchange', controlled);
-        worker?.addEventListener('statechange', changed);
         controlled();
-        changed();
       });
     }
   }
-  if (navigator.onLine) registration.update().catch(() => {});
+  checkUpdate();
 }
 
-// Safari may suspend a Home Screen app mid-download. Repeating the message resumes verified parts.
-function installLibrary() {
-  const workers = navigator.serviceWorker;
-  return new Promise((resolve, reject) => {
-    let watchdog;
-    let lastFraction = 0;
-    function finish(error) {
-      clearTimeout(watchdog);
-      workers.removeEventListener('message', message);
-      workers.removeEventListener('controllerchange', begin);
-      document.removeEventListener('visibilitychange', foreground);
-      if (error) reject(error);
-      else resolve();
+function checkUpdate() {
+  if (!navigator.onLine || !registration) return;
+  registration.update().catch(() => {});
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) checkUpdate();
+});
+
+function campaignList() {
+  const campaigns = { original: {}, expansion: {} };
+  for (const race of races) {
+    campaigns.original[race] = [];
+    campaigns.expansion[race] = [];
+  }
+  const missions = (library?.archives ?? []).map(entry => entry.name.match(missionPattern)).filter(Boolean);
+  missions.sort((a, b) => a[3].localeCompare(b[3], 'en', { numeric: true }));
+  for (const [, expansion = '', race, suffix] of missions) {
+    if (suffix === 'tutorial') continue;
+    const list = campaigns[expansion ? 'expansion' : 'original'][race];
+    const id = expansion + race + '/' + suffix;
+    const number = suffix.match(/\d+/)?.[0];
+    const order = new Set(list.map(mission => mission.number).filter(Boolean));
+    if (number && !order.has(number)) order.add(number);
+    const variant = suffix.match(/\d([a-z])$/)?.[1];
+    const sequence = number ? [...order].indexOf(number) + 1 : 0;
+    list.push({
+      id, number,
+      title: number ? 'Миссия ' + sequence + (variant ? variant.toUpperCase() : '') : 'Секретная миссия',
+      unlocked: sequence === 1 || progress.unlocked.includes(id) || progress.completed.includes(id),
+      completed: progress.completed.includes(id),
+    });
+  }
+  return campaigns;
+}
+
+async function loadLibrary(file, report) {
+  if (busy) return;
+  busy = true;
+  try {
+    await enableWorker();
+    library = await importLibrary(file, fraction => report('Импорт ZIP · ' + Math.floor(100 * fraction) + '%'));
+    if (localHost) {
+      const url = new URL(location.href);
+      url.searchParams.set('zip', '1');
+      url.searchParams.delete('local');
+      history.replaceState(null, '', url);
     }
-    function arm() {
-      clearTimeout(watchdog);
-      watchdog = setTimeout(() => finish(new Error('Download paused')), 120000);
-    }
-    function begin() {
-      arm();
-      workers.controller?.postMessage({ type: 'install-library' });
-    }
-    function foreground() { if (!document.hidden) begin(); }
-    function message(event) {
-      const data = event.data;
-      if (event.source !== workers.controller || data?.type !== 'library-progress') return;
-      arm();
-      if (data.state === 'ready') return finish();
-      if (data.state === 'error') return finish(new Error(data.error || 'Download interrupted'));
-      if (data.totalBytes > 0) lastFraction = data.bytes / data.totalBytes;
-      showProgress(lastFraction, 'Installing');
-    }
-    workers.addEventListener('message', message);
-    workers.addEventListener('controllerchange', begin);
-    document.addEventListener('visibilitychange', foreground);
-    begin();
+    navigator.storage?.persist?.().catch(() => {});
+  } finally {
+    busy = false;
+  }
+  menu('Архив установлен. Игра доступна офлайн.');
+}
+
+function menu(status = '') {
+  const viewport = document.querySelector('meta[name=viewport]');
+  viewport.content = viewport.content.replace('viewport-fit=contain', 'viewport-fit=cover');
+  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const installHint = params.get('install') === 'iphone' && !standalone;
+  const maps = library?.maps ?? [];
+  const save = progress.save;
+  showLauncher({
+    ready: Boolean(library),
+    installHint,
+    status,
+    save: save && (!save.mapName || maps.some(map => map.name === save.mapName)) ? save : null,
+    campaigns: campaignList(),
+    maps: maps.map(map => ({ ...map, id: map.name })),
+    onImport: checking ? undefined : loadLibrary,
+    onContinue: () => start(progress.save, true),
+    onMission: id => start({ id, name: 'Кампания · ' + id.split('/')[0].replace(/^exp/, '').replace(/^./, c => c.toUpperCase()) }),
+    onSkirmish: ({ map, player, opponent }) => start({ name: 'Случайная карта', mapName: map.name, player, opponent }),
   });
 }
 
-function showPicker(message) {
-  hideProgress();
-  document.title = 'StarCraft · Выберите папку repack';
-  picker.hidden = false;
-  picker.disabled = false;
-  canvas.hidden = true;
-  if (message) {
-    console.error(message);
-    picker.setCustomValidity(message);
-    picker.reportValidity();
-  }
+function goHome(message = '') {
+  if (message) sessionStorage.setItem('starcraft-mobile.launch-status', message);
+  const url = new URL(location.href);
+  url.searchParams.delete('mission');
+  if (library?.private) url.searchParams.delete('zip');
+  location.replace(url.href);
 }
 
-function showFailure(error) {
-  const message = error instanceof Error ? error.message : String(error);
-  if (engineLoaded) {
+async function start(choice, resume = false) {
+  if (busy || !library || !choice) return;
+  busy = true;
+  setLauncherStatus('Запуск игры…');
+  try {
+    await launch(choice, resume);
+  } catch (error) {
+    busy = false;
     console.error(error);
-    window.alert('StarCraft: ' + message + '\nОбновите страницу, чтобы повторить запуск.');
-    return;
+    menu(error.message);
   }
-  if (params.has('files') || params.has('folder')) return showPicker(message);
-  console.error(error);
-  canvas.hidden = true;
-  picker.hidden = true;
-  const label = /quota|storage.*(exceed|full)|not enough space/i.test(message)
-    ? 'Storage full - tap to retry' : 'Tap to retry';
-  showProgress(null, label);
-  progress.setAttribute('role', 'button');
-  progress.setAttribute('tabindex', '0');
-  progress.setAttribute('aria-label', message + '. Повторить запуск');
-  retry = openLibrary;
 }
 
-async function launch(core, entries) {
-  if (typeof WebAssembly === 'undefined' || !WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))) {
-    throw new Error('Для игры нужен браузер с WebAssembly.');
+async function launch(choice, resume) {
+  if (!document.createElement('canvas').getContext('webgl2')) {
+    throw new Error('Браузер не смог открыть WebGL 2.');
   }
-  const probe = document.createElement('canvas').getContext('webgl2');
-  if (!probe) throw new Error('Браузер не смог открыть WebGL 2. Проверьте аппаратное ускорение.');
-  probe.getExtension('WEBGL_lose_context')?.loseContext();
-
-  const bytes = new Uint8Array(await core.arrayBuffer());
-  if (bytes.length < 32 || bytes[0] !== 0x4d || bytes[1] !== 0x50 || bytes[2] !== 0x51 || bytes[3] !== 0x1a) {
-    throw new Error('Файл koprulu-core.mpq повреждён.');
+  const map = choice.mapName && library.maps.find(item => item.name === choice.mapName);
+  if (choice.mapName && !map) throw new Error('Этой карты нет в подключённом архиве.');
+  const viewport = document.querySelector('meta[name=viewport]');
+  viewport.content = viewport.content.replace('viewport-fit=cover', 'viewport-fit=contain');
+  const [coreResponse, mapResponse] = await Promise.all([fetch(packPath + coreName), map && fetch(map.path)]);
+  if (!coreResponse.ok || (map && !mapResponse.ok)) throw new Error('Не удалось прочитать файлы игры.');
+  const core = new Uint8Array(await coreResponse.arrayBuffer());
+  if (core.length < 32 || core[0] !== 0x4d || core[1] !== 0x50 || core[2] !== 0x51 || core[3] !== 0x1a) {
+    throw new Error('Повреждён основной игровой архив.');
   }
-  // Streaming groups have an index in the core. Only their lengths belong in web_sizes.
-  const sizes = entries.filter(e => /^koprulu-(cinematics|hd2?|ui-|portraits)/.test(e.name))
+  const mapBytes = map ? new Uint8Array(await mapResponse.arrayBuffer()) : null;
+  const mapPath = map && '/data/maps/launcher.' + map.path.slice(-3);
+  const sizes = library.archives.filter(e => /^koprulu-(cinematics|hd2?|ui-|portraits)/.test(e.name))
     .map(e => packPath + e.name + ' ' + e.size + '\n').join('');
-  const args = ['--graphics', 'original', '--font', 'original'];
-  const mission = params.get('mission');
-  if (window.matchMedia('(pointer: coarse)').matches) args.push('--frame-cap', '30');
-  if (mission && /^(?:exp)?(terran|zerg|protoss)\/\1[0-9]{2}[a-z]?$/.test(mission)) {
-    args.push('--mission', mission, '--play');
-  }
+  const args = ['--graphics', 'original', '--font', 'original', '--play'];
+  if (matchMedia('(pointer: coarse)').matches) args.push('--frame-cap', '30');
+  if (!resume) args.push(...(mapPath ? ['--map', mapPath] : ['--mission', choice.id]));
+
+  let finished = false;
+  let exitAfterSave = false;
   window.Module = {
     canvas,
     arguments: args,
     locateFile: name => new URL('./engine/' + name, location.href).href,
+    kpLauncher: {
+      resume, briefing: !map,
+      race: raceNumber[choice.player] ?? 6,
+      opponents: [raceNumber[choice.opponent] ?? 6],
+      expansion: true,
+      onEvent(type, name, value, extra) {
+        if (type === 'playing' || type === 'loaded') {
+          // SDL's fill mode hides the body's previous children.
+          document.body.append(leave);
+          leave.hidden = false;
+        }
+        if (type === 'saved' && !finished) {
+          progress.save = choice;
+          updateProgress();
+          if (exitAfterSave && value === 1) goHome();
+        }
+        if (type === 'save-error' && (value === 1 || !exitAfterSave)) {
+          exitAfterSave = false;
+          leave.disabled = false;
+          leave.textContent = 'Повторить сохранение';
+          console.error('Ошибка записи сохранения', name, value, extra);
+        }
+        if (type === 'result') {
+          finished = true;
+          leave.hidden = true;
+          const current = progress.save;
+          if (current && (choice.id ? choice.id === current.id : choice.mapName === current.mapName)) {
+            delete progress.save;
+          }
+          if (choice.id && value === 3) {
+            if (!progress.completed.includes(choice.id)) progress.completed.push(choice.id);
+            if (extra && !progress.unlocked.includes(extra)) progress.unlocked.push(extra);
+          }
+          updateProgress();
+        }
+        if (type === 'exit') goHome();
+        if (type === 'error') goHome(extra || 'Не удалось запустить игру.');
+      },
+    },
     preRun: [module => {
       const fs = (module || window.Module).FS;
       fs.mkdirTree('/data/' + packPath);
-      fs.writeFile('/data/' + packPath + coreName, bytes, { canOwn: true });
+      fs.writeFile('/data/' + packPath + coreName, core, { canOwn: true });
       fs.writeFile('/data/generated/web_sizes.txt', sizes);
+      if (mapPath) {
+        fs.mkdirTree('/data/maps');
+        fs.writeFile(mapPath, mapBytes, { canOwn: true });
+      }
     }],
-    onRuntimeInitialized: () => {
-      hideProgress();
+    onRuntimeInitialized() {
+      hideLauncher();
       canvas.hidden = false;
       canvas.focus();
     },
-    onAbort: reason => showFailure('Движок остановился: ' + reason),
+    onAbort: reason => goHome('Движок остановился: ' + reason),
     print: console.log,
     printErr: console.error,
   };
-  document.title = 'StarCraft · Brood War';
-  picker.hidden = true;
-  showProgress(null, 'Starting game');
+  leave.onclick = () => {
+    exitAfterSave = true;
+    leave.disabled = true;
+    leave.textContent = 'Сохранение…';
+    window.Module.kpLauncher.saveRequested = true;
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && !leave.hidden && !finished) window.Module.kpLauncher.saveRequested = true;
+  });
   const script = document.createElement('script');
   script.src = './engine/koprulu.js';
-  script.onerror = () => {
-    engineLoaded = false;
-    showFailure(new Error('Не удалось загрузить движок.'));
-  };
-  engineLoaded = true;
+  script.onerror = () => goHome('Не удалось загрузить движок.');
   document.head.append(script);
 }
 
-picker.onchange = async () => {
-  picker.disabled = true;
-  picker.setCustomValidity('');
-  try {
-    files.clear();
-    for (const file of picker.files) {
-      const name = file.name.toLowerCase();
-      if (!archiveName.test(name)) continue;
-      if (files.has(name)) throw new Error('Выберите одну папку repack. Найдены повторяющиеся архивы.');
-      files.set(name, file);
-    }
-    picker.value = '';
-    if (!files.has(coreName) || !files.has('koprulu-music.mpq')) {
-      throw new Error('Выберите подготовленную папку repack целиком, включая koprulu-core.mpq и koprulu-music.mpq.');
-    }
-    await enableWorker();
-    await launch(files.get(coreName), [...files].map(([name, file]) => ({ name, size: file.size })));
-  } catch (error) {
-    showFailure(error);
-  }
-};
-if ('webkitdirectory' in picker && !params.has('files')) {
-  picker.webkitdirectory = true;
-}
-
-canvas.addEventListener('contextmenu', e => e.preventDefault());
-window.addEventListener('keydown', e => {
-  if (canvas.hidden || e.metaKey || e.getModifierState('AltGraph')) return;
-  if (/^F([1-9]|10)$/.test(e.key) || ((e.ctrlKey || e.altKey) && /^[a-z\d]$/i.test(e.key))) e.preventDefault();
+canvas.addEventListener('contextmenu', event => event.preventDefault());
+window.addEventListener('keydown', event => {
+  if (canvas.hidden || event.metaKey || event.getModifierState('AltGraph')) return;
+  if (/^F([1-9]|10)$/.test(event.key) || ((event.ctrlKey || event.altKey) && /^[a-z\d]$/i.test(event.key))) event.preventDefault();
 }, true);
 
 async function openLibrary() {
-  if (params.has('files') || params.has('folder')) return showPicker();
-  // Safari and the Home Screen app can have separate storage. The installation link
-  // loads just the splash in Safari; the icon downloads the campaigns into its own storage.
-  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
-  if (params.get('install') === 'iphone' && !standalone && 'standalone' in navigator) {
-    showProgress(null, 'Share > Add to Home Screen');
-    return;
-  }
-  showProgress(null, 'Loading...');
-  if (localHost) {
-    const manifest = await fetch('./private-library.json', {cache: 'no-store'}).catch(() => null);
-    if (manifest?.ok && manifest.headers.get('content-type')?.includes('application/json')) {
-      const entries = await manifest.json();
-      if (entries.some(e => e.name === coreName)) {
-        const response = await fetch(packPath + coreName);
-        if (!response.ok) throw new Error('Не удалось прочитать локальный архив koprulu-core.mpq.');
-        await launch(await response.blob(), entries);
-        return;
-      }
+  menu('Проверка архива…');
+  if (localHost && !params.has('zip')) {
+    const response = await fetch('./private-library.json', {cache: 'no-store'}).catch(() => null);
+    if (response?.ok && response.headers.get('content-type')?.includes('application/json')) {
+      const archives = await response.json();
+      if (archives.some(entry => entry.name === coreName)) library = { private: true, archives, maps: [] };
     }
   }
-  await enableWorker();
-  await installLibrary();
-  showProgress(null, 'Starting game');
-  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-  const [index, core] = await Promise.all([fetch('./library/index.json'), fetch(packPath + coreName)]);
-  if (!index.ok || !core.ok) throw new Error('Installed game data unavailable');
-  await launch(await core.blob(), (await index.json()).archives);
-}
-let lastUpdateCheck = Date.now();
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && registration && navigator.onLine && Date.now() - lastUpdateCheck > 60000) {
-    lastUpdateCheck = Date.now();
-    registration.update().catch(() => {});
+  if (!library) {
+    await enableWorker();
+    library = await getLibrary();
   }
+  checking = false;
+  const status = sessionStorage.getItem('starcraft-mobile.launch-status') || '';
+  sessionStorage.removeItem('starcraft-mobile.launch-status');
+  menu(status);
+  const mission = params.get('mission');
+  if (mission && Object.values(campaignList()).some(group => Object.values(group).some(list => list.some(entry => entry.id === mission && (localHost || entry.unlocked))))) {
+    await start({ id: mission, name: 'Кампания' });
+  }
+}
+
+openLibrary().catch(error => {
+  checking = false;
+  menu(error.message);
 });
-openLibrary().catch(showFailure);
