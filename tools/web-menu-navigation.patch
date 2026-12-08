@@ -1,0 +1,293 @@
+diff --git a/native/kp_core/src/ui/kp_ui_options.c b/native/kp_core/src/ui/kp_ui_options.c
+index aae7f17..55e21e3 100644
+--- a/native/kp_core/src/ui/kp_ui_options.c
++++ b/native/kp_core/src/ui/kp_ui_options.c
+@@ -178,6 +178,35 @@ static void arm_preview(KpUi *ui, uint32_t dialog, int32_t value)
+
+ /* --- the sound options (rez\snd_dlg.bin) --- */
+
++static void sound_volumes(KpUi *ui, int32_t dialog);
++
++static void sound_slider_changed(KpUi *ui, uint32_t dialog, int32_t value)
++{
++	if (!ui->single_slot) {
++		arm_preview(ui, dialog, value);
++		return;
++	}
++	sound_volumes(ui, (int32_t)dialog);
++	kp_ui_apply_volumes(ui);
++	/* Save the settled slider value without writing the profile on every drag step. */
++	ui->options_preview = PREVIEW_IDLES;
++}
++
++static void live_settings_close_button(KpUi *ui, int32_t dialog)
++{
++	int32_t ok = kp_ui_find_control(ui, dialog, ID_OK);
++	if (ok >= 0) kp_ui_hide_control(ui, ok);
++	pause_button(ui, dialog, ID_CANCEL, 220, 5, 35, 38, "\x1b" "×");
++	ui->options_pending = 0;
++	ui->options_preview = 0;
++}
++
++static void finish_live_volumes(KpUi *ui)
++{
++	if (ui->options_preview != 0) ui->options_committed |= KP_UI_SECTION_SOUND;
++	ui->options_preview = 0;
++}
++
+ static int sound_slider(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+ {
+ 	/* SoundSliderInteract 0x49efc0 with InitSoundSlider 0x49f000 */
+@@ -191,7 +220,7 @@ static int sound_slider(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+ 		kp_ui_scrollbar_set_range(ui, self, 0, KP_UI_VOLUME_MAX);
+ 		kp_ui_scrollbar_set_steps(ui, self, VOLUME_STEPS, 1);
+ 		(void)kp_ui_send_user(ui, self, KP_UI_VALUE_CHANGED, (uint32_t)v);
+-		kp_ui_scrollbar_set_callback(ui, self, arm_preview);
++		kp_ui_scrollbar_set_callback(ui, self, sound_slider_changed);
+ 		c->user = (uint32_t)c->parent;
+ 	} else if (e->type == KP_UI_USER && e->code == KP_UI_POST_LOAD) {
+ 		c->flags |= FLAG_SLIDER;
+@@ -232,24 +261,33 @@ static int sound_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 	int32_t self = (int32_t)(d - ui->controls);
+ 	if (e->type == KP_UI_IDLE) { /* SoundOptionsIdlePreview 0x49ef60 */
+ 		if (ui->options_preview != 0 && --ui->options_preview == 0) {
+-			sound_volumes(ui, self);
+-			kp_ui_apply_volumes(ui);
++			if (ui->single_slot) ui->options_committed |= KP_UI_SECTION_SOUND;
++			else {
++				sound_volumes(ui, self);
++				kp_ui_apply_volumes(ui);
++			}
+ 		}
+ 	} else if (e->type == KP_UI_USER) {
+ 		switch (e->code) {
+ 		case KP_UI_CREATE:
+ 			init_sub_dialog(ui, self);
+ 			if (ui->single_slot) {
++				live_settings_close_button(ui, self);
+ 				for (int16_t id = 3; id <= 6; id++) {
+ 					int32_t c = kp_ui_find_control(ui, self, id);
+ 					if (c >= 0) kp_ui_hide_control(ui, c);
+ 				}
+ 			}
+ 			break;
+-		case KP_UI_DESTROY: return sub_dialog_destroyed(ui, d, e);
+-		case KP_UI_CLOSE: /* CloseSoundOptions 0x49ee50 (Cancel overwrites both from the snapshot) */
+-			sound_volumes(ui, self);
+-			apply_or_revert(ui, KP_UI_SECTION_SOUND);
++		case KP_UI_DESTROY:
++			if (ui->single_slot) finish_live_volumes(ui);
++			return sub_dialog_destroyed(ui, d, e);
++		case KP_UI_CLOSE: /* CloseSoundOptions 0x49ee50 */
++			if (ui->single_slot) finish_live_volumes(ui);
++			else {
++				sound_volumes(ui, self);
++				apply_or_revert(ui, KP_UI_SECTION_SOUND);
++			}
+ 			back_to_options(ui, self);
+ 			return 1;
+ 		case KP_UI_POST_LOAD: kp_ui_bind_interacts(ui, self, CHILDREN, 6); break;
+@@ -624,6 +662,26 @@ static int tips_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ static const uint8_t PHONE_SPEED[] = { KP_UI_SPEED_MAX / 2, KP_UI_PHONE_SPEED_MEDIUM, KP_UI_SPEED_MAX };
+ #define ID_PHONE_SPEED_FIRST 4
+
++static int phone_speed_button(KpUi *ui, KpUiControl *c, KpUiEvent *e)
++{
++	int selected = c->words36[0] != 0;
++	int result = kp_ui_type_interact(3)(ui, c, e);
++	if (!selected && e->type == KP_UI_USER && e->code == KP_UI_CLOSE && ui->game) {
++		uint8_t cmd[2] = { CMD_SPEED, PHONE_SPEED[c->id - ID_PHONE_SPEED_FIRST] };
++		kp_ui_queue_command(ui, cmd, sizeof cmd);
++		ui->speed_chosen = (uint32_t)cmd[1] + 1;
++		ui->options_committed |= KP_UI_SECTION_SPEED;
++	}
++	return result;
++}
++
++static int phone_tips_check(KpUi *ui, KpUiControl *c, KpUiEvent *e)
++{
++	int result = tip_startup(ui, c, e);
++	if (e->type == KP_UI_USER && e->code == KP_UI_CLOSE) ui->options_committed |= KP_UI_SECTION_TIPS;
++	return result;
++}
++
+ static void phone_settings_radio(KpUi *ui, int32_t dialog)
+ {
+ 	static const char *const labels[] = { "lSlow", "mMedium", "fFast" };
+@@ -635,7 +693,7 @@ static void phone_settings_radio(KpUi *ui, int32_t dialog)
+ 		c = &ui->controls[index];
+ 		c->type = 3;
+ 		c->draw = kp_ui_type_draw(3);
+-		c->interact = kp_ui_type_interact(3);
++		c->interact = phone_speed_button;
+ 		c->text = (const uint8_t *)labels[i];
+ 		/* A legacy save can hold an intermediate speed. Keep it until the player picks a mode. */
+ 		c->words36[0] = (uint16_t)(speed == PHONE_SPEED[i]);
+@@ -648,8 +706,7 @@ static void phone_settings_layout(KpUi *ui, int32_t dialog)
+ 	pause_place(ui, dialog, ID_MUSIC, 27, 63, 210, 27, NULL);
+ 	pause_place(ui, dialog, ID_EFFECTS, 27, 115, 210, 28, NULL);
+ 	pause_place(ui, dialog, 3, 20, 147, 224, 33, "tShow Tips at Startup");
+-	pause_button(ui, dialog, ID_OK, 20, 242, 104, 40, NULL);
+-	pause_button(ui, dialog, ID_CANCEL, 140, 242, 104, 40, NULL);
++	live_settings_close_button(ui, dialog);
+ 	for (int32_t n = ui->controls[dialog].child; n >= 0; n = ui->controls[n].next) {
+ 		KpUiControl *c = &ui->controls[n];
+ 		if (c->id != -1) continue;
+@@ -672,26 +729,12 @@ static void phone_settings_layout(KpUi *ui, int32_t dialog)
+ 	}
+ }
+
+-static void phone_settings_speed(KpUi *ui, int32_t dialog)
+-{
+-	for (int16_t i = 0; i < 3; i++) {
+-		int32_t index = kp_ui_find_control(ui, dialog, (int16_t)(ID_PHONE_SPEED_FIRST + i));
+-		if (index >= 0 && ui->controls[index].words36[0]) {
+-			uint8_t cmd[2] = { CMD_SPEED, PHONE_SPEED[i] };
+-			kp_ui_queue_command(ui, cmd, sizeof cmd);
+-			ui->speed_chosen = (uint32_t)cmd[1] + 1;
+-			return;
+-		}
+-	}
+-}
+-
+ static int phone_settings_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ {
+-	static const KpUiInteract children[] = { sound_slider, sound_slider, tip_startup };
++	static const KpUiInteract children[] = { sound_slider, sound_slider, phone_tips_check };
+ 	int32_t self = (int32_t)(d - ui->controls);
+ 	if (e->type == KP_UI_IDLE && ui->options_preview != 0 && --ui->options_preview == 0) {
+-		sound_volumes(ui, self);
+-		kp_ui_apply_volumes(ui);
++		ui->options_committed |= KP_UI_SECTION_SOUND;
+ 	} else if (e->type == KP_UI_USER) {
+ 		switch (e->code) {
+ 		case KP_UI_POST_LOAD:
+@@ -702,11 +745,11 @@ static int phone_settings_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 			init_sub_dialog(ui, self);
+ 			phone_settings_layout(ui, self);
+ 			break;
+-		case KP_UI_DESTROY: return sub_dialog_destroyed(ui, d, e);
++		case KP_UI_DESTROY:
++			finish_live_volumes(ui);
++			return sub_dialog_destroyed(ui, d, e);
+ 		case KP_UI_CLOSE:
+-			sound_volumes(ui, self);
+-			if (ui->result == ID_OK) phone_settings_speed(ui, self);
+-			apply_or_revert(ui, KP_UI_SECTION_SOUND | KP_UI_SECTION_SPEED | KP_UI_SECTION_TIPS);
++			finish_live_volumes(ui);
+ 			ui->menu_depth = 0;
+ 			kp_ui_game_menu(ui, KP_UI_GAME_MENU);
+ 			return 1;
+diff --git a/native/kp_present/kp_phone_credits.h b/native/kp_present/kp_phone_credits.h
+index 3d1242b..c97c8ae 100644
+--- a/native/kp_present/kp_phone_credits.h
++++ b/native/kp_present/kp_phone_credits.h
+@@ -6,11 +6,11 @@ static PhoneBox phone_credits_box(const KpCanvas *canvas, const KpUi *ui)
+ 	int w = canvas->w, h = canvas->h;
+ 	int right = w - (int)ceil(w * canvas->hud_insets[2]) - margin;
+ 	int bottom = h - (int)ceil(h * canvas->hud_insets[3]) - margin;
+-	int width = phone_min(240, w / 3), height = phone_min(80, h / 5);
++	int side = phone_min(80, phone_min(w / 3, h / 5));
+ 	if (!ui->credits.show_back || ui->credits.done || ui->credits.dialog < 0 ||
+-		ui->credits.dialog != kp_ui_glue_screen(ui) || width < 100 || height < 32)
++		ui->credits.dialog != kp_ui_glue_screen(ui) || side < 32)
+ 		return phone_box(0, 0, 0, 0);
+-	return phone_box(right - width, bottom - height, width, height);
++	return phone_box(right - side, bottom - side, side, side);
+ }
+
+ int kp_phone_credits_input(const KpCanvas *canvas, KpUi *ui, int event, int32_t x, int32_t y)
+@@ -63,6 +63,7 @@ static void phone_credits_back(KpCanvas *canvas, KpUi *ui)
+ 	label.type = 14;
+ 	label.flags = 0x800u | (ui->credits.back_pressed ? KP_UI_PRESSED : 0);
+ 	label.text = (const uint8_t *)"Back";
+-	phone_label(ui, out, &label, button, 0, canvas->h > canvas->w);
++	if (!phone_web_label(ui, &label, button, label.text, 9, 0))
++		phone_label(ui, out, &label, button, 0, canvas->h > canvas->w);
+ 	ui->text = saved;
+ }
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+index f7c712b..5ae23ee 100644
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -46,7 +46,7 @@ static int kp_phone_briefing_draw(KpCanvas *, KpUi *);
+ typedef struct { int x, y, w, h; } PhoneBox;
+ typedef struct { PhoneBox hit; int control; } PhoneRow;
+ typedef struct {
+-	int home, portrait, count, popup, list, row, spacing, list_y, nrows;
++	int home, portrait, count, back, popup, list, row, spacing, list_y, nrows;
+ 	int trim_y, trim_h;
+ 	PhoneBox safe, window, custom[2];
+ 	PhoneRow rows[6];
+@@ -68,6 +68,12 @@ static PhoneBox phone_fit(PhoneBox area, int w, int h)
+ 	int width = phone_min(area.w, area.h * w / h);
+ 	return phone_centre(area, width, width * h / w);
+ }
++static PhoneBox phone_back_box(PhoneBox safe, int portrait)
++{
++	int side = phone_min(safe.h / 6, portrait ? 86 : 72);
++	return phone_box(safe.x + safe.w - side, safe.y + safe.h - side, side, side);
++}
++
+ static int phone_inside(PhoneBox box, int x, int y)
+ {
+ 	return x >= box.x && y >= box.y && x < box.x + box.w && y < box.y + box.h;
+@@ -129,6 +135,7 @@ static int phone_layout(const KpCanvas *c, KpUi *ui, PhoneLayout *p)
+ 		!ui->glue.background.pixels || ui->glue.background.w != 640 || ui->glue.background.h != 480) return 0;
+ 	memset(p, 0, sizeof *p);
+ 	p->home = m == 0;
++	p->back = -1;
+ 	x = (int)ceil(c->w * c->hud_insets[0]) + 12;
+ 	y = (int)ceil(c->h * c->hud_insets[1]) + 10;
+ 	w = c->w - x - (int)ceil(c->w * c->hud_insets[2]) - 12;
+@@ -151,6 +158,12 @@ static int phone_layout(const KpCanvas *c, KpUi *ui, PhoneLayout *p)
+ 	if (p->home) {
+ 		n = p->count;
+ 		if (n < 1) return 0;
++		if (ui->launcher_panel != KP_UI_LAUNCHER_HOME) {
++			p->back = --n;
++			p->rows[p->back].hit = phone_back_box(p->safe, p->portrait);
++			h -= p->rows[p->back].hit.h + 12;
++		}
++		if (n < 1) goto find_popup;
+ 		gap = phone_min(h / 48, 20);
+ 		row = phone_min((h - gap * (n + 1)) / n, p->portrait ? 100 : 72);
+ 		bw = phone_min(w - 24, phone_min(row * 6, p->portrait ? 488 : 392));
+@@ -159,10 +172,9 @@ static int phone_layout(const KpCanvas *c, KpUi *ui, PhoneLayout *p)
+ 			p->rows[k].hit = phone_box(x + (w - bw) / 2, top + k * (row + gap), bw, row);
+ 	} else {
+ 		if (p->count != 4) return 0;
+-		row = phone_min(h / 7, p->portrait ? 96 : 62);
+-		bw = phone_min(row * 4, w * 3 / 5);
+-		p->rows[3].hit = phone_box(x + (w - bw) / 2, y + h - row - 4, bw, row);
+-		h -= row + 16;
++		p->back = 3;
++		p->rows[p->back].hit = phone_back_box(p->safe, p->portrait);
++		h -= p->rows[p->back].hit.h + 12;
+ 		for (k = 0; k < 3; k++) {
+ 			int position = !p->portrait && k < 2 ? 1 - k : k;
+ 			p->rows[k].hit = p->portrait ? phone_box(x, y + k * h / 3, w, h / 3)
+@@ -185,7 +197,7 @@ find_popup:
+ 		if (p->popup == ui->modeless && dw == 264 && dh == 288) {
+ 			/* snd_dlg.bin: keep its two sliders and buttons, close the space left by the checkboxes. */
+ 			p->trim_y = 136;
+-			p->trim_h = 108;
++			p->trim_h = 132;
+ 		}
+ 		p->window = phone_fit(area, dw, dh - p->trim_h);
+ 		if (!p->home && dw == 380 && dh == 251) {
+@@ -651,11 +663,12 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 		KpUiControl *control = &ui->controls[p.rows[k].control];
+ 		PhoneBox hit = p.rows[k].hit;
+ 		if (p.popup >= 0 && k == 3) continue;
+-		if (p.home || p.custom[0].w || k == 3) {
++		if (p.home || p.custom[0].w || k == p.back) {
+ 			const uint8_t *label = control->text;
+ 			if (p.custom[0].w && label && *label && (control->flags & KP_UI_HOTKEY_PREFIX)) control->text++;
+ 			phone_panel(out, hit, phone_control_highlight(ui, control), line, light, fill);
+-			if (p.popup < 0) phone_label(ui, out, control, hit, 0, p.portrait);
++			if (p.popup < 0 && !(k == p.back && phone_web_label(ui, control, hit, label, 9, 0)))
++				phone_label(ui, out, control, hit, 0, p.portrait);
+ 			control->text = label;
+ 		} else {
+ 			PhoneBox figure = hit, title = hit;

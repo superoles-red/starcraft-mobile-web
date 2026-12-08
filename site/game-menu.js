@@ -3,7 +3,7 @@ import { createRandomMap } from './game-map.js';
 const races = ['Zerg', 'Terran', 'Protoss'];
 const labelStyles = [
   'button', 'accent', 'disabled', 'body', 'body left', 'body transcript',
-  'hud resource', 'hud resource warning', 'hud unit',
+  'hud resource', 'hud resource warning', 'hud unit', 'back-arrow',
 ];
 const plainText = text => text.replace(/[\x01-\x08\x0b-\x1f]/g, '').trim();
 
@@ -86,6 +86,7 @@ export function createGameMenu(canvas) {
       if (node.dataset.kind !== kind) node.dataset.kind = kind;
       node.hidden = false;
       place(node, x, y, w, h);
+      if (kind === 'back-arrow') return;
       if (body) {
         if (node.dataset.size) {
           node.style.fontSize = '';

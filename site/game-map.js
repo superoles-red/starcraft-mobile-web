@@ -39,7 +39,20 @@ export function createRandomMap(layer, place, cleanText) {
   screen.hidden = true;
   layer.append(screen);
 
+  const picker = node('dialog', 'game-map-picker');
+  const pickerHeader = node('header', 'game-map-picker-header');
+  const pickerTitle = node('h2', '');
+  pickerTitle.id = 'game-map-picker-title';
+  picker.setAttribute('aria-labelledby', pickerTitle.id);
+  const close = button('×', 'game-map-picker-close');
+  close.setAttribute('aria-label', 'Close');
+  pickerHeader.append(pickerTitle, close);
+  const choices = node('div', 'game-map-picker-choices');
+  picker.append(pickerHeader, choices);
+  layer.append(picker);
+
   let visible = false, revision = -1, selected = -1, previousField = null;
+  let openField = null;
   const changes = [];
   const slots = new Map();
   const selectMap = value => changes.push((5 << 16) | (value + 1));
@@ -56,6 +69,48 @@ export function createRandomMap(layer, place, cleanText) {
   function write(element, text) {
     if (element.textContent !== text) element.textContent = text;
   }
+
+  function closePicker() {
+    if (!openField) return;
+    openField.trigger.setAttribute('aria-expanded', 'false');
+    openField = null;
+    picker.close();
+  }
+
+  function renderChoices() {
+    const field = openField;
+    write(pickerTitle, field.name);
+    choices.replaceChildren(...field.options.map((label, index) => {
+      const option = button(label, 'game-map-option');
+      if (index === field.value) option.setAttribute('aria-current', 'true');
+      option.onclick = () => {
+        changes.push((field.id << 16) | (index + 1));
+        closePicker();
+      };
+      return option;
+    }));
+  }
+
+  function openPicker(field) {
+    openField = field;
+    field.trigger.setAttribute('aria-expanded', 'true');
+    renderChoices();
+    picker.showModal();
+    const current = choices.children[field.value] || choices.firstElementChild;
+    current?.focus();
+  }
+
+  close.onclick = closePicker;
+  picker.onkeydown = event => {
+    event.stopPropagation();
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    closePicker();
+  };
+  picker.oncancel = event => {
+    event.preventDefault();
+    closePicker();
+  };
 
   return {
     reset() {
@@ -101,33 +156,39 @@ export function createRandomMap(layer, place, cleanText) {
     field(id, name, value, options, disabled) {
       let field = slots.get(id);
       if (!field) {
-        const row = node('label', 'game-map-field');
+        const row = node('div', 'game-map-field');
         const text = node('span', 'game-map-field-name');
-        const select = node('select', 'game-menu-button game-map-select');
-        select.onchange = () => changes.push((id << 16) | (select.selectedIndex + 1));
-        row.append(text, select);
-        field = {row, text, select, signature: ''};
+        const trigger = button('', 'game-map-select');
+        trigger.setAttribute('aria-haspopup', 'dialog');
+        trigger.setAttribute('aria-expanded', 'false');
+        row.append(text, trigger);
+        field = {id, row, text, trigger};
+        trigger.onclick = () => openPicker(field);
         slots.set(id, field);
       }
-      const {row, text, select} = field;
+      const {row, text, trigger} = field;
       const nextRow = previousField ? previousField.nextElementSibling : fields.firstElementChild;
       if (row !== nextRow) fields.insertBefore(row, nextRow);
       previousField = row;
       field.used = true;
       row.hidden = false;
       const label = cleanText(name).replace(/:$/, '');
-      write(text, label);
-      if (select.getAttribute('aria-label') !== label) select.setAttribute('aria-label', label);
-      const cleanedOptions = options.map(cleanText);
-      const signature = JSON.stringify(cleanedOptions);
-      if (signature !== field.signature) {
-        select.replaceChildren(...cleanedOptions.map(label => new Option(label)));
-        field.signature = signature;
+      if (field.name !== label) {
+        field.name = label;
+        write(text, label);
+        trigger.setAttribute('aria-label', label);
       }
-      if (select.selectedIndex !== value) select.selectedIndex = value;
-      select.disabled = disabled;
+      const names = options.map(cleanText);
+      const changed = value !== field.value || names.length !== field.options?.length ||
+        names.some((option, i) => option !== field.options[i]);
+      field.value = value;
+      field.options = names;
+      write(trigger, names[value] || '');
+      trigger.disabled = disabled;
+      if (openField === field && changed) renderChoices();
     },
     finish() {
+      if (openField && (!visible || !openField.used || openField.trigger.disabled)) closePicker();
       if (!visible && !screen.hidden) {
         revision = selected = -1;
         changes.length = 0;
