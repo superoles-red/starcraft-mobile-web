@@ -181,31 +181,6 @@ function queueViewportRefresh() {
   });
 }
 
-function revealGame() {
-  const viewport = document.querySelector('meta[name="viewport"]');
-  const cover = viewport?.content;
-  const finish = () => {
-    canvas.focus({ preventScroll: true });
-    refreshViewport();
-    queueViewportRefresh();
-    launcher.hidden = true;
-  };
-  if (!installedPhoneHeight() || !cover?.includes('viewport-fit=cover')) {
-    finish();
-    return;
-  }
-
-  // Let the installed WebKit window reapply edge-to-edge presentation with
-  // the game layer in place. The loading screen covers the intermediate frame.
-  requestAnimationFrame(() => {
-    viewport.content = cover.replace('viewport-fit=cover', 'viewport-fit=auto');
-    requestAnimationFrame(() => {
-      viewport.content = cover;
-      finish();
-    });
-  });
-}
-
 for (const type of ['resize', 'orientationchange', 'pageshow', 'focus']) {
   window.addEventListener(type, queueViewportRefresh);
 }
@@ -286,7 +261,6 @@ async function launch(mission = '') {
 
   let activeGame = null;
   let atMenu = false;
-  let waitForPresentation = false;
   const filesNotice = sessionStorage.getItem('starcraft-mobile.game-files-notice');
   sessionStorage.removeItem('starcraft-mobile.game-files-notice');
   const config = {
@@ -323,13 +297,7 @@ async function launch(mission = '') {
       config.saveIdentity = saveIdentity(profileId, sourceHash);
     },
     onEvent(type, name, value, extra) {
-      if (type === 'menu' || type === 'briefing' || type === 'playing' || type === 'loaded') {
-        refreshViewport();
-        if (waitForPresentation) {
-          waitForPresentation = false;
-          revealGame();
-        }
-      }
+      if (type === 'menu' || type === 'briefing' || type === 'playing' || type === 'loaded') refreshViewport();
       if (type === 'menu') atMenu = true;
       if (type === 'briefing' || type === 'playing' || type === 'loaded') atMenu = false;
       if (type === 'playing' || type === 'loaded') activeGame = currentChoice(name, maps);
@@ -377,10 +345,11 @@ async function launch(mission = '') {
       for (const map of mapFiles) fs.writeFile('/data/maps/' + map.filename, map.data, { canOwn: true });
     }],
     onRuntimeInitialized() {
+      launcher.hidden = true;
       canvas.hidden = false;
+      canvas.focus({ preventScroll: true });
       refreshViewport();
-      waitForPresentation = Boolean(installedPhoneHeight());
-      if (!waitForPresentation) revealGame();
+      queueViewportRefresh();
     },
     onAbort: reason => reload({ openFiles: true, message: 'Движок остановился: ' + reason }),
     print: console.log,
