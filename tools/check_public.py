@@ -9,7 +9,7 @@ SITE = Path(__file__).resolve().parents[1] / "site"
 WASM = "engine/koprulu.wasm"
 WORKER = "local-files.js"
 SHELL = {
-    "index.html", "launch.js", "game-files.js", "game-menu.js", "local-library.js", "manifest.webmanifest", "apple-touch-icon.png",
+    "index.html", "launch.js", "game-files.js", "game-menu.js", "game-map.js", "local-library.js", "manifest.webmanifest", "apple-touch-icon.png",
     "engine/koprulu.js", "engine/NOTICES.txt", WASM,
     "ui/starcraft-192.png", "ui/starcraft-512.png", "ui/launcher.css", "ui/Exo2.ttf", "ui/Exo2-OFL.txt",
 }

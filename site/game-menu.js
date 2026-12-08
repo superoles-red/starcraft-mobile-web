@@ -1,5 +1,10 @@
+import { createRandomMap } from './game-map.js';
+
 const races = ['Zerg', 'Terran', 'Protoss'];
-const labelStyles = ['button', 'accent', 'disabled', 'body', 'body left', 'body transcript'];
+const labelStyles = [
+  'button', 'accent', 'disabled', 'body', 'body left', 'body transcript',
+  'hud resource', 'hud resource warning', 'hud unit',
+];
 const plainText = text => text.replace(/[\x01-\x08\x0b-\x1f]/g, '').trim();
 
 function element(tag, className, text) {
@@ -17,14 +22,15 @@ export function createGameMenu(canvas) {
   panel.setAttribute('aria-label', 'Campaign missions');
   const heading = element('h2', 'game-missions-heading');
   const list = element('div', 'game-missions-list');
-  const back = element('button', 'game-menu-button game-missions-back', 'Back');
+  const back = element('button', 'game-menu-button game-back-arrow game-missions-back');
+  back.setAttribute('aria-label', 'Back');
   back.type = 'button';
   panel.hidden = back.hidden = true;
   panel.append(heading, list);
   layer.append(labels, panel, back);
   canvas.after(layer);
 
-  let width, height, viewHeight, count, active, campaign, action = 0;
+  let width, height, viewWidth, viewHeight, count, active, campaign, action = 0;
   const scrollPositions = new Map();
 
   function place(node, x, y, w, h) {
@@ -47,8 +53,10 @@ export function createGameMenu(canvas) {
     }
   };
 
+  const randomMap = createRandomMap(layer, place, plainText);
+
   const resize = new ResizeObserver(() => {
-    const viewWidth = canvas.clientWidth;
+    viewWidth = canvas.clientWidth;
     viewHeight = canvas.clientHeight;
     layer.style.width = `${viewWidth}px`;
     layer.style.height = `${viewHeight}px`;
@@ -56,16 +64,18 @@ export function createGameMenu(canvas) {
   resize.observe(canvas);
 
   return {
+    randomMap,
     begin(w, h) {
       if (layer.hidden) layer.hidden = false;
       width = w;
       height = h;
       count = 0;
       active = false;
+      randomMap.reset();
     },
     label(text, x, y, w, h, style, scroll) {
       text = plainText(text);
-      const body = style >= 3;
+      const body = style >= 3 && style < 6;
       const kind = labelStyles[style];
       let node = labels.children[count++];
       if (!node) {
@@ -85,7 +95,13 @@ export function createGameMenu(canvas) {
         return;
       }
       const cssHeight = (viewHeight || canvas.clientHeight) * h / height;
-      const size = Math.max(14, Math.min(28, Math.round(cssHeight * 0.48)));
+      let size = Math.max(14, Math.min(28, Math.round(cssHeight * 0.48)));
+      if (style >= 6) {
+        const panelWidth = (viewWidth || canvas.clientWidth) * w / width;
+        const isUnit = style === 8;
+        const usable = panelWidth / Math.max(1, text.length * (isUnit ? 0.53 : 0.57));
+        size = Math.max(10, Math.min(16, Math.floor(usable)));
+      }
       if (node.dataset.size !== String(size)) {
         node.style.fontSize = `${size}px`;
         node.dataset.size = size;
@@ -94,7 +110,7 @@ export function createGameMenu(canvas) {
     missions(expansion, race, x, y, w, h, backHeight) {
       active = true;
       place(panel, x, y, w, h);
-      place(back, x, y + h + 12, Math.min(w, 234), backHeight);
+      place(back, x + w - backHeight, y + h + 12, backHeight, backHeight);
       panel.hidden = back.hidden = false;
       const key = `${expansion}:${race}`;
       if (key === campaign) return false;
@@ -118,6 +134,7 @@ export function createGameMenu(canvas) {
       list.scrollTop = scrollPositions.get(campaign) || 0;
     },
     finish() {
+      randomMap.finish();
       for (let i = count; i < labels.children.length; i++) labels.children[i].hidden = true;
       if (!active && campaign !== undefined) {
         scrollPositions.set(campaign, list.scrollTop);

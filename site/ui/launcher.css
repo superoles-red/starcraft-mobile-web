@@ -207,6 +207,160 @@ body:has(#canvas:not([hidden])) {
 }
 
 .game-mission + .game-mission { margin-top: 6px; }
-.game-mission:disabled { color: #99a8b4; border-color: #3d5060; }
+.game-mission:disabled {
+  color: #999b9d;
+  border-color: #37393c;
+  background: #18191a;
+}
+.game-mission:disabled .game-mission-state { color: #828588; }
 .game-mission-state { font: 500 .74em / 1.2 'Exo 2', system-ui, sans-serif; color: #abc2cc; }
-.game-missions-back { position: absolute; pointer-events: auto; }
+.game-missions-back { pointer-events: auto; }
+
+.game-back-arrow {
+  position: relative;
+  flex: none;
+  aspect-ratio: 1;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+.game-back-arrow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 43%;
+  height: 42%;
+  margin: auto;
+  background: #dce6ec;
+  clip-path: polygon(0 50%, 100% 0, 100% 100%);
+}
+.game-missions-back { position: absolute; }
+
+.game-random {
+  position: absolute;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: clamp(7px, 2vmin, 14px);
+  pointer-events: auto;
+  color: #dce6ec;
+}
+.game-random-header,
+.game-random-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.game-random-header {
+  justify-content: space-between;
+  padding: 4px 10px;
+}
+.game-random-header h2 { margin: 0; font-size: clamp(22px, 6vmin, 32px); }
+.game-random-header .game-menu-button { min-height: 44px; }
+
+.game-random-body {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 10px;
+}
+.game-random-list,
+.game-random-details {
+  min-width: 0;
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: #7896a7 #111e29;
+  border: 1px solid #526673;
+  background: #0a141e;
+}
+.game-random-list { display: flex; flex-direction: column; gap: 5px; }
+.game-map-choice {
+  flex: 0 0 auto;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.game-map-choice[aria-current] {
+  color: #f3fbff;
+  border-color: #9ebdc9;
+  background: #273b4a;
+}
+.game-map-folder { color: #b0c5d4; }
+.game-map-title {
+  margin: 2px 4px 4px;
+  font-size: clamp(18px, 5vmin, 24px);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.game-map-facts, .game-map-description {
+  margin: 0 4px 7px;
+  color: #c6d5df;
+  font-size: clamp(14px, 3.75vmin, 18px);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.game-map-description:empty, .game-map-facts:empty { display: none; }
+.game-map-fields { display: grid; gap: 6px; }
+.game-map-field {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+  font-size: clamp(15px, 4vmin, 19px);
+}
+.game-map-field::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 15px;
+  width: 10px;
+  height: 7px;
+  transform: translateY(-50%);
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  pointer-events: none;
+}
+.game-map-select {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 25px 4px 8px;
+  font-size: clamp(15px, 4vmin, 19px);
+  background: #172432;
+}
+.game-random-footer { justify-content: end; }
+.game-random-start { min-width: min(62%, 250px); }
+.game-random-footer .game-back-arrow { width: clamp(48px, 13vmin, 62px); }
+.game-random .game-menu-button:disabled { color: #9b9b9f; background: #17191b; border-color: #3e4246; }
+
+@media (orientation: landscape) {
+  .game-random-body {
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.game-menu-label[data-kind^="hud"] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 1;
+  white-space: nowrap;
+  font-weight: 650;
+  overflow: visible;
+  text-shadow: 0 1px 2px #000, 0 0 3px #000;
+}
+.game-menu-label[data-kind*="resource"] {
+  justify-content: flex-start;
+  color: #a6f29c;
+  font-variant-numeric: tabular-nums;
+}
+.game-menu-label[data-kind*="warning"] { color: #ff8984; }
+.game-menu-label[data-kind*="unit"] { color: #e1eef4; }

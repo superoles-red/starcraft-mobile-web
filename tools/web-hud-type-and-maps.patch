@@ -1,0 +1,445 @@
+diff --git a/native/kp_app/sdl/kp_app_flow.c b/native/kp_app/sdl/kp_app_flow.c
+index ed0cb98..84e40f7 100644
+--- a/native/kp_app/sdl/kp_app_flow.c
++++ b/native/kp_app/sdl/kp_app_flow.c
+@@ -88,7 +88,7 @@ static void host_interface(void *ctx, KpUi *ui)
+
+ /* The vector text of large scales (ADR 0011): the interface records its glyphs unless the font mode is the original's,
+  * and its canvas takes them out while the mode is on at this scale with the font's atlas made. */
+-static void vector_text_mode(KpApp *a)
++static void vector_text_mode(KpApp *a, const KpCanvas *c)
+ {
+ 	KpUi *ui = a->flow.ui;
+ 	int record, on;
+@@ -118,8 +118,14 @@ static void vector_text_mode(KpApp *a)
+ 		a->vtext_ui = ui;
+ 	}
+ 	record = a->vtext.ttf_count > 0 && a->flags.font_mode != KP_VTEXT_ORIGINAL;
+-	on = record && kp_vtext_active(a->flags.font_mode, a->flow.scale)
+-		&& kp_vtext_atlas(&a->vtext, ui->font_files, ui->font_file_sizes, a->flow.scale) == 0;
++	on = record && kp_vtext_active(a->flags.font_mode, a->flow.scale);
++#ifdef __EMSCRIPTEN__
++	/* The web front end already lays out menu text separately at display resolution. */
++	if (a->flow.launcher) on = on && a->flow.hud_on && c == a->flow.hud.canvas;
++#else
++	(void)c;
++#endif
++	on = on && kp_vtext_atlas(&a->vtext, ui->font_files, ui->font_file_sizes, a->flow.scale) == 0;
+ 	if (record != (ui->text.log != NULL) || on != ui->vector_text) kp_ui_set_vector_text(ui, record, on, a->vtext.codes);
+ }
+
+@@ -138,7 +144,7 @@ static void vector_text_draw(KpApp *a, const KpCanvas *c)
+ static void host_canvas_begin(void *ctx, KpCanvas *c)
+ {
+ 	KpApp *a = (KpApp *)ctx;
+-	vector_text_mode(a);
++	vector_text_mode(a, c);
+ 	kp_hd_ui_mode(a, c);
+ }
+
+diff --git a/native/kp_app/sdl/kp_app_input.c b/native/kp_app/sdl/kp_app_input.c
+index 6640ef3..c175879 100644
+--- a/native/kp_app/sdl/kp_app_input.c
++++ b/native/kp_app/sdl/kp_app_input.c
+@@ -10,6 +10,9 @@
+ EM_JS(int, take_mission_action, (void), {
+ 	return Module.kpLauncher?.menuUI?.takeAction() || 0;
+ })
++EM_JS(int, take_random_action, (void), {
++	return Module.kpLauncher?.menuUI?.randomMap?.takeAction() || 0;
++})
+ #endif
+
+ #include <math.h>
+@@ -370,7 +373,10 @@ void kp_input_frame(KpApp *a)
+ 	px_per_dp = a->flow.scale > 0 ? display / a->flow.scale : display;
+ 	kp_touch_set_density(&a->touch, px_per_dp);
+ #ifdef __EMSCRIPTEN__
+-	if (a->flow.ui) kp_ui_menus_history_action(a->flow.ui, take_mission_action());
++	if (a->flow.ui) {
++		kp_ui_menus_history_action(a->flow.ui, take_mission_action());
++		kp_ui_menus_random_action(a->flow.ui, take_random_action());
++	}
+ 	/* Use the original console on mobile web. Finger commands and camera gestures are handled separately. */
+ 	if (a->flow.hud_on) kp_hud_pad(&a->flow.hud, 0, px_per_dp);
+ #else
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index e83485e..21816cc 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -1340,6 +1340,7 @@ typedef struct {
+ 	int32_t save_choice;             /* 0x66ad98: the save to load */
+ 	KpUiMapEntry entries[KP_UI_MAP_ENTRIES]; /* the gluCustm screen's entries, in the list's order */
+ 	int entry_count;
++	uint32_t map_revision;            /* the map list was rebuilt */
+ 	int32_t replay_choice;           /* the replay Ok started (an index of entries) */
+ 	KpUiCreate create;               /* Play Custom's */
+ 	KpUiConn conn;                   /* the connection screen's */
+@@ -2333,6 +2334,10 @@ void kp_ui_menus_close_popup(KpUi *ui);
+ int kp_ui_menus_history_list(KpUi *ui, int32_t dialog);
+ void kp_ui_menus_history_action(KpUi *ui, int action);
+ int kp_ui_menus_text_popup(const KpUi *ui, int32_t dialog);
++#ifdef __EMSCRIPTEN__
++int kp_ui_menus_random_draw(KpUi *ui, int x, int y, int w, int h);
++void kp_ui_menus_random_action(KpUi *ui, int action);
++#endif
+ void kp_ui_menus_key_draws(KpUi *ui, int decodes);
+ /* FormatLobbyGameDescription 0x450ef0's and ShowGameDetails 0x459310's texts of a game's template (UTF-8, each of
+  * KP_UI_GAME_DETAIL bytes): its name (FindTemplateName 0x447a40), its label with ':' (FindTemplateLabel 0x447ac0) and its
+@@ -2624,6 +2629,10 @@ void kp_ui_minimap_right_click(KpUi *ui, int32_t x, int32_t y);
+ /* SelectControlFont 0x4c3660: the font of the control's flags into ui->text. */
+ void kp_ui_select_control_font(KpUi *ui, const KpUiControl *c);
+ int kp_ui_web_modeless_text(const KpUi *ui, const KpUiControl *c);
++#ifdef __EMSCRIPTEN__
++int kp_ui_web_status_name(const KpUi *ui, const KpUiControl *c);
++int kp_ui_web_resource_label(KpUi *ui, const KpUiControl *c, int32_t *icon_width);
++#endif
+ /* The cheats (the profile's CHEA: the bits a new game keeps, then per cheat its bit of the cheat word 0x5432fc and its
+  * lowercase text; the bytes must outlive the interface): 0 or -1. A typed line that is a cheat toggles its bit
+  * (ProcessCheatText 0x40dee0 over MatchCheatHash 0x40dc80 and MatchExtraCheatHash 0x40dfa0: the hashed texts are the
+diff --git a/native/kp_core/src/ui/kp_ui_draw.c b/native/kp_core/src/ui/kp_ui_draw.c
+index 0693fdd..9a021b1 100644
+--- a/native/kp_core/src/ui/kp_ui_draw.c
++++ b/native/kp_core/src/ui/kp_ui_draw.c
+@@ -222,6 +222,9 @@ static void control_text(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const i
+ 	int colour;
+ 	const uint8_t *text = c->text;
+ 	if (text == NULL || kp_ui_web_modeless_text(ui, c)) return;
++#ifdef __EMSCRIPTEN__
++	if (kp_ui_web_status_name(ui, c)) return;
++#endif
+ 	kp_ui_select_control_font(ui, c);
+ 	ui->text.flags = format;
+ 	if (c->flags & KP_UI_NO_SPACING) ui->text.spacing = 0;
+diff --git a/native/kp_core/src/ui/kp_ui_hud.c b/native/kp_core/src/ui/kp_ui_hud.c
+index 8f0cf3a..5eabc3e 100644
+--- a/native/kp_core/src/ui/kp_ui_hud.c
++++ b/native/kp_core/src/ui/kp_ui_hud.c
+@@ -82,6 +82,20 @@ static void resource_bar(KpUi *ui, const KpUiControl *c, int32_t x, uint16_t hei
+ 	if (rest != 0) kp_ui_fill_rect(ui, x + filled, y, rest, h, 0);
+ }
+
++#ifdef __EMSCRIPTEN__
++int kp_ui_web_resource_label(KpUi *ui, const KpUiControl *c, int32_t *icon_width)
++{
++	if (!ui->single_slot || c->id < 1 || c->id > LAST_RESOURCE_CONTROL || !c->text) return 0;
++	if (icon_width) {
++		const KpUiFile *f = icons(ui);
++		const uint8_t *pixels;
++		int32_t h;
++		if (!f || kp_ui_grp_bitmap(f->data, f->size, (uint8_t)c->wuser, icon_width, &h, &pixels) != 0) return 0;
++	}
++	return c->text[0] == SUPPLY_OVER_COLOUR ? 2 : 1;
++}
++#endif
++
+ /* DrawResourceControl 0x4a74c0: the icon wUser centred on the control's height, then its text (or the bar). */
+ static void resource_draw(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const int16_t clip[4])
+ {
+@@ -104,6 +118,9 @@ static void resource_draw(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const
+ 		return;
+ 	}
+ 	if (c->text == NULL) return;
++#ifdef __EMSCRIPTEN__
++	if (kp_ui_web_resource_label(ui, c, NULL)) return;
++#endif
+ 	(void)kp_ui_text_select_font(&ui->text, ui->fonts[FONT_SLOT_10], ui->font_sizes[FONT_SLOT_10]);
+ 	ui->text.flags = RESOURCE_FORMAT;
+ 	ui->text.clip_left = c->left;
+diff --git a/native/kp_core/src/ui/kp_ui_menus.c b/native/kp_core/src/ui/kp_ui_menus.c
+index 06f79a1..45bb96b 100644
+--- a/native/kp_core/src/ui/kp_ui_menus.c
++++ b/native/kp_core/src/ui/kp_ui_menus.c
+@@ -3008,6 +3008,7 @@ static void refresh_list_at(KpUi *ui, const char *select)
+ 		kp_ui_set_control_text(ui, folder, (const uint8_t *)(m->map_dir[0] == 0 ? root : last ? last + 1 : m->map_dir));
+ 	}
+ 	m->entry_count = 0;
++	m->map_revision++;
+ 	kp_ui_list_redraw(ui, m->map_list, 0);
+ 	kp_ui_list_clear(ui, m->map_list);
+ 	if (ui->list_entries != NULL) (void)ui->list_entries(ui->host, ui);
+@@ -3443,6 +3444,128 @@ static int create_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 	return base(ui, d, e);
+ }
+
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++EM_JS(int, web_random_frame, (int x, int y, int w, int h, uint32_t revision, int selected,
++	const uint8_t *title, const char *facts, const uint8_t *description, int can_start, int can_shuffle), {
++	const random = Module.kpLauncher?.menuUI?.randomMap;
++	if (!random) return 0;
++	return random.frame(x, y, w, h, revision, selected, UTF8ToString(title), UTF8ToString(facts),
++		UTF8ToString(description), can_start, can_shuffle) ? 2 : 1;
++})
++EM_JS(void, web_random_map, (const uint8_t *label, int row, int folder), {
++	Module.kpLauncher.menuUI.randomMap.map(UTF8ToString(label), row, folder);
++})
++EM_JS(void, web_random_selection, (void), {
++	Module.kpLauncher.menuUI.randomMap.showSelection();
++})
++EM_JS(void, web_random_field, (int id, const char *name, int selected, const uint8_t **values, int count, int disabled), {
++	const options = [];
++	for (let i = 0; i < count; i++) options.push(UTF8ToString(HEAPU32[(values >> 2) + i]));
++	Module.kpLauncher.menuUI.randomMap.field(id, UTF8ToString(name), selected, options, disabled);
++})
++
++static int web_random_active(const KpUi *ui)
++{
++	const KpUiMenus *m = &ui->menus;
++	return ui->single_slot && !m->multiplayer && m->state == STATE_PLAY_CUSTOM &&
++		m->screen >= 0 && m->screen == m->create_dialog && m->map_list >= 0 && m->popup < 0;
++}
++
++static void random_field(KpUi *ui, int16_t id, const char *name)
++{
++	const uint8_t *options[KP_UI_LIST_CAPACITY];
++	int32_t index = kp_ui_find_control(ui, ui->menus.create_dialog, id);
++	int count = kp_ui_list_count(ui, index);
++	if (count == 0 || !(ui->controls[index].flags & KP_UI_VISIBLE)) return;
++	for (int i = 0; i < count; i++) options[i] = kp_ui_list_text(ui, index, i);
++	web_random_field(id, name, kp_ui_list_selection(ui, index), options, count,
++		(ui->controls[index].flags & KP_UI_DISABLED) != 0);
++}
++
++static int random_map_kind(const KpUiMenus *m, int index)
++{
++	return index >= 0 && index < m->entry_count && m->entries[index].kind == KP_UI_ENTRY_MAP;
++}
++
++int kp_ui_menus_random_draw(KpUi *ui, int x, int y, int w, int h)
++{
++	KpUiMenus *m = mn(ui);
++	int count, result, maps = 0, subtype;
++	int selected = selected_entry(ui);
++	char facts[144] = "";
++	const uint8_t *title = m->map_title;
++	if (!web_random_active(ui)) return 0;
++	count = kp_ui_list_count(ui, m->map_list);
++	if (!count) title = (const uint8_t *)"No maps available";
++	if (random_map_kind(m, selected) && m->entries[selected].loaded && !m->entries[selected].status) {
++		const KpUiMapEntry *e = &m->entries[selected];
++		const char *tileset = e->tileset < TILESETS
++			? (const char *)kp_ui_tbl(ui, KP_UI_GLUALL, STR_TILESET_FIRST + e->tileset) : "";
++		snprintf(facts, sizeof facts, "%u players  ·  %u × %u%s%s", e->players, e->width, e->height,
++			*tileset ? "  ·  " : "", tileset);
++	}
++	for (int i = 0; i < m->entry_count; i++) maps += random_map_kind(m, i);
++	result = web_random_frame(x, y, w, h, m->map_revision, kp_ui_list_selection(ui, m->map_list),
++		title, facts, m->map_description, random_map_kind(m, selected), maps > 1);
++	if (!result) return 0;
++	if (result == 2) {
++		for (int i = 0; i < count; i++)
++			web_random_map(kp_ui_list_text(ui, m->map_list, i), i,
++				!random_map_kind(m, (int)kp_ui_list_data(ui, m->map_list, i)));
++		web_random_selection();
++	}
++	random_field(ui, ID_GAME_TYPE, "Game Type");
++	subtype = kp_ui_find_control(ui, m->create_dialog, ID_SUBTYPE_LABEL);
++	if (subtype >= 0 && ui->controls[subtype].text)
++		random_field(ui, ID_SUBTYPE, (const char *)ui->controls[subtype].text);
++	random_field(ui, ID_LOCAL_RACE, "Your Race");
++	for (int16_t n = ID_FIRST_SLOT; n <= ID_LAST_SLOT; n++) {
++		char name[32];
++		snprintf(name, sizeof name, "Opponent %d", n - ID_FIRST_SLOT + 1);
++		random_field(ui, n, name);
++		snprintf(name, sizeof name, "Opponent %d Race", n - ID_FIRST_SLOT + 1);
++		random_field(ui, (int16_t)(n + RACE_LIST_OFFSET), name);
++	}
++	return 1;
++}
++
++void kp_ui_menus_random_action(KpUi *ui, int action)
++{
++	KpUiMenus *m = mn(ui);
++	int32_t dialog = m->create_dialog, list;
++	int id, row;
++	if (!action || !web_random_active(ui)) return;
++	if (action == -3) {
++		int count = kp_ui_list_count(ui, m->map_list), selected = kp_ui_list_selection(ui, m->map_list);
++		int options[KP_UI_LIST_CAPACITY], total = 0;
++		for (int i = 0; i < count; i++)
++			if (i != selected && random_map_kind(m, (int)kp_ui_list_data(ui, m->map_list, i))) options[total++] = i;
++		if (!total) return;
++		ui->map_shuffle = ui->map_shuffle * 1664525u + 1013904223u;
++		kp_ui_list_select(ui, m->map_list, options[ui->map_shuffle % (uint32_t)total]);
++		m->map_revision++; /* bring the new selection into view */
++		return;
++	}
++	if (action == -1 || action == -2) {
++		if (action == -2 && !random_map_kind(m, selected_entry(ui))) return;
++		ui->result = action == -1 ? R_CREATE_CANCEL : R_CREATE_OK;
++		kp_ui_ui_sound(ui, 1);
++		(void)kp_ui_send_user(ui, dialog, KP_UI_CLOSE, 0);
++		return;
++	}
++	id = action >> 16;
++	row = (action & 0xffff) - 1;
++	if (id != ID_CREATE_LIST && id != ID_GAME_TYPE && id != ID_SUBTYPE &&
++		(id < ID_FIRST_SLOT || id > ID_LAST_SLOT + RACE_LIST_OFFSET)) return;
++	list = kp_ui_find_control(ui, dialog, (int16_t)id);
++	if (row < 0 || row >= kp_ui_list_count(ui, list) ||
++		!(ui->controls[list].flags & KP_UI_VISIBLE) || (ui->controls[list].flags & KP_UI_DISABLED)) return;
++	kp_ui_list_select(ui, list, row);
++	if (id == ID_CREATE_LIST && !random_map_kind(m, selected_entry(ui))) (void)create_ok(ui);
++}
++#endif
++
+ /* RunCreateGameScreen 0x455550's entry: the screen, its list's folder (InitMapList 0x455aa0: Load Replay's root each
+  * time; Play Custom's first visit at maps, Brood War's at maps\BroodWar, a later visit at the remembered folder with
+  * the remembered map to select) */
+diff --git a/native/kp_core/src/ui/kp_ui_status.c b/native/kp_core/src/ui/kp_ui_status.c
+index 88acd5e..a88ab0d 100644
+--- a/native/kp_core/src/ui/kp_ui_status.c
++++ b/native/kp_core/src/ui/kp_ui_status.c
+@@ -582,6 +582,13 @@ static void kills_text(KpUi *ui)
+ 	hide(ui, ctl(ui, C_KILLS));
+ }
+
++#ifdef __EMSCRIPTEN__
++int kp_ui_web_status_name(const KpUi *ui, const KpUiControl *c)
++{
++	return ui->single_slot && ui->game && ui->status.panel >= 0 && c->parent == ui->status.panel && c->id == C_NAME;
++}
++#endif
++
+ static void name_text(KpUi *ui) { set_text(ui, C_NAME, unit_name(ui, status_unit(ui))); }
+
+ /* --- the layouts --- */
+diff --git a/native/kp_core/src/ui/kp_ui_tooltip.c b/native/kp_core/src/ui/kp_ui_tooltip.c
+index 4f07fca..098dab5 100644
+--- a/native/kp_core/src/ui/kp_ui_tooltip.c
++++ b/native/kp_core/src/ui/kp_ui_tooltip.c
+@@ -51,20 +51,24 @@ void kp_ui_tooltip_hide(KpUi *ui)
+ 	t->visible = 0;
+ }
+
+-/* The bitmap cleared and the text drawn at (2, 0) in the tooltip's font (font slot 0, colour row 2, format 0x11, no
++/* The bitmap cleared and the text drawn at (2, 0) in the tooltip's font (colour row 2, format 0x11, no
+  * gap), clipped to the bitmap from x 2; the target restored, the font deselected by the caller. */
+ static KpUiSurface *begin_text(KpUi *ui, const uint8_t *text)
+ {
+ 	KpUiTooltip *t = tt(ui);
+ 	KpUiSurface *saved = ui->text.target;
+ 	int32_t all[4];
++	int font = 0;
++#ifdef __EMSCRIPTEN__
++	if (ui->single_slot) font = 1; /* match the in-game message font on the web */
++#endif
+ 	ui->text.target = &t->bitmap;
+ 	memset(t->pixels, ui->ui_colours[FILL], sizeof t->pixels);
+ 	all[0] = all[1] = 0;
+ 	all[2] = t->bitmap.w;
+ 	all[3] = t->bitmap.h;
+ 	kp_ui_image_erase(ui, &t->bitmap, all, NULL, 0, 0); /* the HD interface's images there go (ADR 0013 R4d) */
+-	(void)kp_ui_text_select_font(&ui->text, ui->fonts[0], ui->font_sizes[0]);
++	(void)kp_ui_text_select_font(&ui->text, ui->fonts[font], ui->font_sizes[font]);
+ 	kp_ui_select_color(&ui->text, TEXT_ROW);
+ 	ui->text.flags = TEXT_FORMAT;
+ 	ui->text.clip_left = TEXT_X;
+diff --git a/native/kp_present/kp_canvas.c b/native/kp_present/kp_canvas.c
+index 3cdc370..85da140 100644
+--- a/native/kp_present/kp_canvas.c
++++ b/native/kp_present/kp_canvas.c
+@@ -259,7 +259,7 @@ static void place_phone_pause(KpCanvas *c, const KpUi *ui, int32_t l, int32_t t,
+ 	int32_t dialog = ui->modeless, pw, ph;
+ 	c->pause.dialog = -1;
+ 	if (!ui->single_slot || !ui->launcher_touch || ui->menu_depth == 0 || dialog < 0 ||
+-		c->canvas.text || c->canvas.ids_next || w <= 48 || h <= 48) return;
++		c->canvas.ids_next || w <= 48 || h <= 48) return;
+ 	s = &ui->controls[dialog].bitmap;
+ 	if (!(ui->controls[dialog].flags & FLAG_BACKDROP) || !s->pixels || s->w <= 0 || s->h <= 0) return;
+ 	pw = w - 36;
+@@ -276,6 +276,37 @@ static void place_phone_pause(KpCanvas *c, const KpUi *ui, int32_t l, int32_t t,
+ 	add_place(c, dialog, l + (w - pw) / 2, t + (h - ph) / 2);
+ }
+
++#ifdef __EMSCRIPTEN__
++static void phone_hud_labels(const KpCanvas *c, KpUi *ui)
++{
++	int x, y, i;
++	if (!ui->single_slot) return;
++	if (ui->hud.resources >= 0 && kp_canvas_place(c, ui->hud.resources, &x, &y)) {
++		for (i = ui->controls[ui->hud.resources].child; i >= 0; i = ui->controls[i].next) {
++			const KpUiControl *control = &ui->controls[i];
++			int icon_width, colour, text_x;
++			if (!(control->flags & KP_UI_VISIBLE)) continue;
++			colour = kp_ui_web_resource_label(ui, control, &icon_width);
++			if (!colour) continue;
++			text_x = control->left + icon_width + 4;
++			/* The rightmost count has room to use the padding reserved at the edge. */
++			(void)phone_menu_label(control->text, x + text_x, y + control->top,
++				control->right - text_x + 1 + (control->id == 1 ? 17 : 0),
++				control->bottom - control->top + 1, 5 + colour, 0);
++		}
++	}
++	if (ui->menu_depth || ui->status.panel < 0 || !kp_canvas_place(c, ui->status.panel, &x, &y)) return;
++	for (i = ui->controls[ui->status.panel].child; i >= 0; i = ui->controls[i].next) {
++		const KpUiControl *control = &ui->controls[i];
++		if (!(control->flags & KP_UI_VISIBLE) || !control->text || !kp_ui_web_status_name(ui, control)) continue;
++		(void)phone_menu_label(control->text, x + control->left, y + control->top,
++			control->right - control->left + 1, control->bottom - control->top + 1, 8, 0);
++	}
++}
++#else
++#define phone_hud_labels(c, ui) ((void)0)
++#endif
++
+ int kp_canvas_compose(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, const KpPanel *panels, int count, int layout)
+ {
+ 	KpArrangement *a = &c->arrangement, safe;
+@@ -326,6 +357,10 @@ int kp_canvas_compose(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, const KpPanel
+ 			x += l;
+ 			y += t;
+ 			if (panels[k].dialog == ui->hud.resources || panels[k].dialog == ui->hud.leaderboard) y += bar_extra;
++#ifdef __EMSCRIPTEN__
++			/* Clear the display edge at the larger font size. */
++			if (ui->single_slot && panels[k].dialog == ui->hud.resources) x -= 36;
++#endif
+ 			kp_ui_canvas_dialog(ui, &c->canvas, panels[k].dialog, x, y);
+ 			if (panels[k].dialog == ui->modeless) {
+ 				const KpUiSurface *s = &ui->controls[ui->modeless].bitmap;
+@@ -353,6 +388,7 @@ int kp_canvas_compose(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, const KpPanel
+ 		}
+ 	}
+ 	compose_fluff(c, ui, a, original, hd);
++	phone_hud_labels(c, ui);
+ 	if (c->pause.dialog >= 0 && kp_canvas_place(c, c->pause.dialog, &x, &y)) {
+ 		kp_ui_canvas_scaled_dialog(ui, &c->canvas, c->pause.dialog, x, y, c->pause.w, c->pause.h);
+ 		phone_modeless_labels(ui, c->pause.dialog, phone_box(x, y, c->pause.w, c->pause.h), 0, 0);
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+index f1d0ae0..f7c712b 100644
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -581,7 +581,7 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 	PhoneLayout p;
+ 	PhoneBox full, src;
+ 	uint8_t rgb[768], line, light, fill;
+-	int k, w = out->w, h = out->h;
++	int k, w = out->w, h = out->h, random = 0;
+ #ifdef KP_PHONE_BRIEFING
+ 	if (kp_phone_briefing_draw(c, ui)) return 1;
+ #endif
+@@ -611,7 +611,13 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 	if (p.custom[0].w) {
+ 		src = phone_fit(phone_box(0, 0, 640, 480), w, h);
+ 		phone_blit(out, &ui->glue.background, src, full, 0);
+-		for (k = 0; p.popup < 0 && k < 2; k++) {
++#ifdef __EMSCRIPTEN__
++		if (p.popup < 0) {
++			PhoneBox area = phone_centre(p.safe, phone_min(p.safe.w, 1060), p.safe.h);
++			random = kp_ui_menus_random_draw(ui, area.x, area.y, area.w, area.h);
++		}
++#endif
++		for (k = 0; !random && p.popup < 0 && k < 2; k++) {
+ 			PhoneBox b = p.custom[k];
+ 			phone_panel(out, phone_centre(b, b.w + 6, b.h + 6), 0, line, light, fill);
+ 			phone_blit(out, &ui->controls[ui->menus.screen].bitmap, phone_map_source[k], b, 0);
+@@ -641,7 +647,7 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 		/* Keep the theme's original frame at the outside of the display. */
+ 		phone_blit(out, &ui->glue.background, phone_box(0, 0, 640, 480), full, 0);
+ 	}
+-	for (k = 0; k < p.count && !((p.home || p.custom[0].w) && p.popup >= 0); k++) {
++	for (k = 0; !random && k < p.count && !((p.home || p.custom[0].w) && p.popup >= 0); k++) {
+ 		KpUiControl *control = &ui->controls[p.rows[k].control];
+ 		PhoneBox hit = p.rows[k].hit;
+ 		if (p.popup >= 0 && k == 3) continue;

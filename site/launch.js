@@ -247,16 +247,17 @@ async function launch(mission = '') {
   if (!probe) throw new Error('Браузер не смог открыть WebGL 2.');
   probe.getExtension('WEBGL_lose_context')?.loseContext();
   const maps = gameMaps();
-  const [core, mapFiles] = await Promise.all([
+  const [core, mapFiles, hudFont] = await Promise.all([
     readBytes(packPath + coreName),
     Promise.all(maps.map(async map => ({ ...map, data: await readBytes(map.path) }))),
+    readBytes('./ui/Exo2.ttf'),
   ]);
   if (core.length < 32 || core[0] !== 0x4d || core[1] !== 0x50 || core[2] !== 0x51 || core[3] !== 0x1a) {
     throw new Error('Повреждён основной игровой архив.');
   }
   const sizes = library.archives.filter(e => /^koprulu-(cinematics|hd2?|ui-|portraits)/.test(e.name))
     .map(e => packPath + e.name + ' ' + e.size + '\n').join('');
-  const args = ['--graphics', 'original', '--font', 'original'];
+  const args = ['--graphics', 'original', '--font', 'vector', '--vector-size', '1.42'];
   if (matchMedia('(pointer: coarse)').matches) args.push('--frame-cap', '30');
   if (missionPattern.test(mission)) args.push('--mission', mission, '--play');
 
@@ -341,6 +342,8 @@ async function launch(mission = '') {
     preRun: [module => {
       const fs = (module || window.Module).FS;
       fs.mkdirTree('/data/' + packPath);
+      fs.mkdirTree('/data/fonts/exo2');
+      fs.writeFile('/data/fonts/exo2/Exo2.ttf', hudFont, { canOwn: true });
       fs.writeFile('/data/' + packPath + coreName, core, { canOwn: true });
       fs.writeFile('/data/generated/web_sizes.txt', sizes);
       if (mapFiles.length) fs.mkdirTree('/data/maps');
