@@ -239,7 +239,7 @@ async function launch(mission = '') {
     onRuntimeInitialized() {
       launcher.hidden = true;
       canvas.hidden = false;
-      canvas.focus();
+      canvas.focus({ preventScroll: true });
     },
     onAbort: reason => reload({ openFiles: true, message: 'Движок остановился: ' + reason }),
     print: console.log,

@@ -19,28 +19,25 @@ if [ "$(git -C "$src" rev-parse HEAD)" != "$pin" ]; then
   echo "Unexpected revision in $src" >&2
   exit 1
 fi
-patches=(skip-tutorial.patch original-touch-console.patch web-launcher.patch web-safe-area.patch web-menu-backdrop.patch)
-for patch in "${patches[@]}"; do
-  if git -C "$src" apply --check "$patch_dir/$patch" 2>/dev/null; then
-    git -C "$src" apply "$patch_dir/$patch"
-  elif ! git -C "$src" apply --reverse --check "$patch_dir/$patch" 2>/dev/null; then
-    echo "Cannot apply $patch to $src" >&2
-    exit 1
-  fi
-done
-# Several patches edit the same file. Compare the working tree against their combined result.
+patches=(skip-tutorial.patch original-touch-console.patch web-launcher.patch web-safe-area.patch web-menu-backdrop.patch web-home.patch web-responsive.patch web-phone-briefing.patch web-phone-custom.patch)
+# Build the expected tree in a separate index. Patches may update the same lines in sequence.
 expected=$(mktemp -d "$work/expected.XXXXXX")
 trap 'rm -f "$expected/index" "$expected/index.lock" && rmdir "$expected"' EXIT
-if ! (
+(
   export GIT_INDEX_FILE="$expected/index"
-  git -C "$src" read-tree HEAD || exit 1
+  git -C "$src" read-tree HEAD
   for patch in "${patches[@]}"; do
-    git -C "$src" apply --cached "$patch_dir/$patch" || exit 1
+    git -C "$src" apply --cached "$patch_dir/$patch"
   done
-  git -C "$src" diff --quiet
-); then
-  echo "Unexpected changes in $src" >&2
-  exit 1
+)
+if ! GIT_INDEX_FILE="$expected/index" git -C "$src" diff --quiet; then
+  if ! git -C "$src" diff --quiet HEAD; then
+    echo "Unexpected changes in $src. Choose a clean work directory for this patch set." >&2
+    exit 1
+  fi
+  for patch in "${patches[@]}"; do
+    git -C "$src" apply "$patch_dir/$patch"
+  done
 fi
 (cd "$src" && bash tools/toolchain/fetch.sh)
 emcmake cmake -S "$src" -B "$work/build-web" -G Ninja -DCMAKE_BUILD_TYPE=Release -DKP_APP=ON -DKP_CXX_CHECK=OFF '-DKP_WEB_LINK='

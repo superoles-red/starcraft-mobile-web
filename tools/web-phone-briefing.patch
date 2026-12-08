@@ -1,0 +1,205 @@
+diff --git a/native/kp_present/kp_phone_briefing.h b/native/kp_present/kp_phone_briefing.h
+new file mode 100644
+--- /dev/null
++++ b/native/kp_present/kp_phone_briefing.h
+@@ -0,0 +1,170 @@
++/* Responsive view of the live ready room. Each source rectangle comes from the
++ * active BIN dialog and keeps the engine's timers, palette and briefing state. */
++typedef struct {
++	PhoneBox portraits, transcript, objectives;
++	PhoneRow actions[4];
++	int count, dialog, portrait;
++} PhoneBriefing;
++
++static int phone_briefing_layout(const KpCanvas *canvas, KpUi *ui, PhoneBriefing *view)
++{
++	static const int16_t ids[] = { 13, 20, 19, 14 }; /* Start, Replay, Skip Tutorial, Cancel */
++	int left, top, w, h, button_w, button_h, columns, rows, content_h, gap = 12;
++	int d = ui->briefing.dialog;
++	if (!ui->single_slot || ui->briefing.stage != KP_UI_ROOM_OPEN || d < 0 || d != kp_ui_glue_screen(ui) ||
++		ui->menus.popup >= 0 || canvas->canvas.text || canvas->canvas.ids_next ||
++		!ui->controls[d].bitmap.pixels || !ui->glue.background.pixels) return 0;
++	left = (int)ceil(canvas->w * canvas->hud_insets[0]) + gap;
++	top = (int)ceil(canvas->h * canvas->hud_insets[1]) + gap;
++	w = canvas->w - left - (int)ceil(canvas->w * canvas->hud_insets[2]) - gap;
++	h = canvas->h - top - (int)ceil(canvas->h * canvas->hud_insets[3]) - gap;
++	if (w < 270 || h < 220) return 0;
++	memset(view, 0, sizeof *view);
++	view->dialog = d;
++	view->portrait = h > w;
++	for (int k = 0; k < 4; k++) {
++		int control = kp_ui_find_control(ui, d, ids[k]);
++		if (control >= 0 && (ui->controls[control].flags & KP_UI_VISIBLE)) view->actions[view->count++].control = control;
++	}
++	columns = view->portrait ? 2 : phone_max(1, view->count);
++	rows = view->portrait ? 2 : 1;
++	button_w = (w - (columns - 1) * gap) / columns;
++	button_h = phone_min(view->portrait ? 92 : 72, h / 5);
++	content_h = h - rows * (button_h + gap);
++	if (view->portrait) {
++		int art_h = phone_min(w * 3 / 4, content_h * 2 / 5);
++		int transcript_h = (content_h - art_h - 2 * gap) * 3 / 5;
++		view->portraits = phone_box(left, top, w, art_h);
++		view->transcript = phone_box(left, top + art_h + gap, w, transcript_h);
++		view->objectives = phone_box(left, top + art_h + transcript_h + 2 * gap, w,
++			content_h - art_h - transcript_h - 2 * gap);
++	} else {
++		int art_w = (w - gap) * 9 / 20, text_w = w - art_w - gap;
++		int transcript_h = (content_h - gap) * 3 / 5;
++		view->portraits = phone_box(left, top, art_w, content_h);
++		view->transcript = phone_box(left + art_w + gap, top, text_w, transcript_h);
++		view->objectives = phone_box(left + art_w + gap, top + transcript_h + gap, text_w, content_h - transcript_h - gap);
++	}
++	for (int k = 0; k < view->count; k++) {
++		int y = top + content_h + gap + (k / columns) * (button_h + gap);
++		int x = left + (k % columns) * (button_w + gap);
++		view->actions[k].hit = phone_box(x, y, button_w, button_h);
++	}
++	return 1;
++}
++
++static int kp_phone_briefing_point(const KpCanvas *canvas, KpUi *ui, int32_t *x, int32_t *y, int32_t *row_height)
++{
++	PhoneBriefing view;
++	(void)row_height;
++	if (!phone_briefing_layout(canvas, ui, &view)) return 0;
++	for (int k = 0; k < view.count; k++) {
++		const KpUiControl *c = &ui->controls[view.actions[k].control];
++		if (!phone_inside(view.actions[k].hit, *x, *y)) continue;
++		*x = ((int16_t)c->words36[0] + (int16_t)c->words36[2]) / 2;
++		*y = ((int16_t)c->words36[1] + (int16_t)c->words36[3]) / 2;
++		return 1;
++	}
++	*x = *y = -1;
++	return 1;
++}
++
++static void phone_briefing_ink(KpUi *ui, int dialog, int16_t id)
++{
++	int index = kp_ui_find_control(ui, dialog, id);
++	if (index >= 0) {
++		KpUiControl *c = &ui->controls[index];
++		const int16_t clip[4] = { c->left, c->top, c->right, c->bottom };
++		if (c->draw && (c->flags & KP_UI_VISIBLE)) c->draw(ui, c, 0, 0, clip);
++	}
++}
++
++static void phone_briefing_text(KpUiCanvas *out, KpUi *ui, int dialog, PhoneBox pane, int objectives)
++{
++	KpUiSurface *s = ui->text.target;
++	PhoneBox target, ink;
++	memset(s->pixels, 0, (size_t)s->w * s->h);
++	if (objectives) {
++		phone_briefing_ink(ui, dialog, -1);
++		phone_briefing_ink(ui, dialog, -11);
++	} else {
++		phone_briefing_ink(ui, dialog, -10);
++	}
++	ink = phone_ink(s, s->h);
++	if (ink.w < 1 || ink.h < 1) return;
++	target = phone_fit(phone_centre(pane, phone_min(ink.w * 5 / 2, pane.w - 24),
++		phone_min(ink.h * 5 / 2, pane.h - 20)), ink.w, ink.h);
++	target.x = pane.x + 12;
++	phone_blit(out, s, ink, target, 1);
++}
++
++static void phone_briefing_portraits(KpUiCanvas *out, KpUi *ui, const PhoneBriefing *view)
++{
++	int slots[4], count = 0;
++	PhoneBox pane = view->portraits;
++	for (int k = 0; k < 4; k++) {
++		int c = kp_ui_find_control(ui, view->dialog, (int16_t)(15 + k));
++		if (c >= 0 && (ui->controls[c].flags & KP_UI_VISIBLE)) slots[count++] = c;
++	}
++	for (int k = 0; k < count; k++) {
++		const KpUiControl *c = &ui->controls[slots[k]];
++		PhoneBox src = phone_box(c->left, c->top, c->right - c->left + 1, c->bottom - c->top + 1);
++		int columns = count > 1 ? 2 : 1, rows = count > 2 ? 2 : 1;
++		int w = pane.w / columns, h = pane.h / rows;
++		PhoneBox cell = phone_box(pane.x + (k % columns) * w, pane.y + (k / columns) * h, w, h);
++		phone_blit(out, &ui->controls[view->dialog].bitmap, src,
++			phone_fit(phone_centre(cell, w - 8, h - 8), src.w, src.h), 1);
++	}
++}
++
++static int kp_phone_briefing_draw(KpCanvas *canvas, KpUi *ui)
++{
++	KpUiCanvas *out = &canvas->canvas;
++	KpUiSurface *bg = &ui->glue.background, scratch;
++	KpUiText saved;
++	PhoneBriefing view;
++	PhoneBox bg_src, motion, objectives;
++	uint8_t palette[768], rim, edge, fill;
++	int k;
++	if (!phone_briefing_layout(canvas, ui, &view)) return 0;
++	if (out->scratch_size < 640 * 480) {
++		uint8_t *more = (uint8_t *)realloc(out->scratch, 640 * 480);
++		if (!more) return 0;
++		out->scratch = more;
++		out->scratch_size = 640 * 480;
++	}
++	scratch.w = 640;
++	scratch.h = 480;
++	scratch.pixels = out->scratch;
++	saved = ui->text;
++	ui->text.target = &scratch;
++	ui->text.log = NULL;
++	ui->text.plotted = NULL;
++	for (k = 0; k < 256; k++) memcpy(palette + 3 * k, ui->glue.palette + 4 * k, 3);
++	rim = kp_ui_nearest_colour(palette, NULL, 71, 66, 62);
++	edge = kp_ui_nearest_colour(palette, NULL, 164, 154, 131);
++	fill = kp_ui_nearest_colour(palette, NULL, 11, 12, 15);
++	bg_src = phone_fit(phone_box(0, 0, bg->w, bg->h), out->w, out->h);
++	phone_blit(out, bg, bg_src, phone_box(0, 0, out->w, out->h), 0);
++	phone_briefing_portraits(out, ui, &view);
++	phone_panel(out, view.transcript, 0, rim, edge, fill);
++	phone_briefing_text(out, ui, view.dialog, view.transcript, 0);
++	objectives = view.objectives;
++	objectives.w = objectives.w * 3 / 4;
++	motion = phone_box(objectives.x + objectives.w + 6, objectives.y,
++		view.objectives.w - objectives.w - 6, objectives.h);
++	phone_panel(out, objectives, 0, rim, edge, fill);
++	phone_briefing_text(out, ui, view.dialog, objectives, 1);
++	for (k = 0; k < view.count; k++) {
++		KpUiControl *c = &ui->controls[view.actions[k].control];
++		PhoneBox hit = view.actions[k].hit;
++		const uint8_t *label = c->text;
++		phone_panel(out, hit, (c->flags & KP_UI_HOVER) != 0, rim, edge, fill);
++		if (c->id == 13) phone_animation(ui, out, c, motion, 0);
++		if (label && *label && (c->flags & KP_UI_HOTKEY_PREFIX)) c->text++;
++		phone_label(ui, out, c, hit, 0, view.portrait);
++		c->text = label;
++	}
++	ui->text = saved;
++	return 1;
++}
+diff --git a/native/kp_present/kp_canvas.c b/native/kp_present/kp_canvas.c
+--- a/native/kp_present/kp_canvas.c
++++ b/native/kp_present/kp_canvas.c
+@@ -11,6 +11,7 @@
+ #include <stdlib.h>
+ 
+ #define KP_PHONE_IMPLEMENTATION
++#define KP_PHONE_BRIEFING
+ #include "kp_responsive.h"
+ 
+ #define FLAG_BACKDROP 0x10000000 /* a dialog composited onto the backdrop (the in-game menus): under the console */
+diff --git a/native/kp_core/src/ui/kp_ui_canvas.c b/native/kp_core/src/ui/kp_ui_canvas.c
+--- a/native/kp_core/src/ui/kp_ui_canvas.c
++++ b/native/kp_core/src/ui/kp_ui_canvas.c
+@@ -758,6 +758,15 @@
+ 		launcher_margins(ui, c, x, y, w, h);
+ 		return;
+ 	}
++	/* An establishing shot is a composed picture with titles. Its edge is not scenery to repeat. */
++	if (ui->single_slot && ui->briefing.stage == KP_UI_ROOM_TEXT && ui->credits.dialog >= 0 &&
++		d == &ui->controls[ui->credits.dialog]) {
++		kp_ui_canvas_fill(c, 0, 0, c->w, y, 0);
++		kp_ui_canvas_fill(c, 0, y + h, c->w, c->h - y - h, 0);
++		kp_ui_canvas_fill(c, 0, y, x, h, 0);
++		kp_ui_canvas_fill(c, x + w, y, c->w - x - w, h, 0);
++		return;
++	}
+ 	for (j = 0; j < c->h; j++) {
+ 		int32_t sy = j - y < 0 ? 0 : (j - y >= h ? h - 1 : j - y);
+ 		int inside_row = j >= y && j < y + h;

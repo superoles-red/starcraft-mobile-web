@@ -1,0 +1,127 @@
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+index 5ebc9c2..731af53 100644
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -17,7 +17,7 @@ typedef struct { int x, y, w, h; } PhoneBox;
+ typedef struct { PhoneBox hit; int control; } PhoneRow;
+ typedef struct {
+ 	int home, portrait, count, popup, list, row, spacing, list_y, nrows;
+-	PhoneBox safe, window;
++	PhoneBox safe, window, custom[2];
+ 	PhoneRow rows[6];
+ } PhoneLayout;
+ 
+@@ -42,6 +42,50 @@ static int phone_inside(PhoneBox box, int x, int y)
+ 	return x >= box.x && y >= box.y && x < box.x + box.w && y < box.y + box.h;
+ }
+ 
++/* Group the live map picker and its player slots in the same transform:
++ * the native combo-box dropdowns draw across adjacent rows and keep capture.
++ * Only the description and the two actions move independently. */
++static const PhoneBox phone_map_source[2] = {
++	{ 0, 42, 362, 438 }, { 398, 47, 218, 287 }
++};
++
++static int phone_map_layout(KpUi *ui, PhoneLayout *p)
++{
++	PhoneBox a = p->safe, buttons;
++	int k, gap = 14, row;
++	if (ui->menus.create_dialog != ui->menus.screen || ui->menus.multiplayer ||
++		ui->menus.modal_count > 1 || !ui->controls[ui->menus.screen].bitmap.pixels) return 0;
++	p->popup = p->list = -1;
++	for (k = 0; k < 2; k++) {
++		int i = kp_ui_find_control(ui, ui->menus.screen, (int16_t)(12 + k));
++		if (i < 0) return 0;
++		p->rows[k].control = i;
++	}
++	p->count = 2;
++	if (p->portrait) {
++		int top = phone_min(a.h * 2 / 3, a.w * 438 / 362);
++		int side = (a.w - gap) * 11 / 20;
++		p->custom[0] = phone_fit(phone_box(a.x, a.y, a.w, top), 362, 438);
++		a.y += top + gap;
++		a.h -= top + gap;
++		p->custom[1] = phone_fit(phone_box(a.x, a.y, side, a.h), 218, 287);
++		buttons = phone_box(a.x + side + gap, a.y, a.w - side - gap, a.h);
++	} else {
++		int left = phone_min(a.w * 9 / 20, a.h * 362 / 438);
++		int middle = phone_min(a.w * 17 / 50, a.h * 218 / 287);
++		p->custom[0] = phone_fit(phone_box(a.x, a.y, left, a.h), 362, 438);
++		p->custom[1] = phone_fit(phone_box(a.x + left + gap, a.y, middle, a.h), 218, 287);
++		buttons = phone_box(a.x + left + middle + 2 * gap, a.y, a.w - left - middle - 2 * gap, a.h);
++	}
++	row = phone_min((buttons.h - gap) / 2, p->portrait ? 96 : 72);
++	for (k = 0; k < 2; k++) {
++		p->rows[k].hit = phone_centre(buttons, buttons.w, 2 * row + gap);
++		p->rows[k].hit.y += k * (row + gap);
++		p->rows[k].hit.h = row;
++	}
++	return 1;
++}
++
+ static int phone_layout(const KpCanvas *c, KpUi *ui, PhoneLayout *p)
+ {
+ 	static const int home[] = { 2, 3, 4, 5, 8 }, options[] = { 3, 9, 4, 5, 8, 2 };
+@@ -49,7 +93,7 @@ static int phone_layout(const KpCanvas *c, KpUi *ui, PhoneLayout *p)
+ 	int k, m = ui->menus.state, screen = ui->menus.screen;
+ 	const int *ids;
+ 	int x, y, w, h, n, gap, row, bw, top;
+-	if (!ui->single_slot || (m != 0 && m != 6 && m != 22) || c->w < 320 || c->h < 240 ||
++	if (!ui->single_slot || (m != 0 && m != 6 && m != 22 && m != 11) || c->w < 320 || c->h < 240 ||
+ 		screen < 0 || screen != kp_ui_glue_screen(ui) || c->canvas.text || c->canvas.ids_next ||
+ 		!ui->glue.background.pixels || ui->glue.background.w != 640 || ui->glue.background.h != 480) return 0;
+ 	memset(p, 0, sizeof *p);
+@@ -61,6 +105,7 @@ static int phone_layout(const KpCanvas *c, KpUi *ui, PhoneLayout *p)
+ 	if (w < 260 || h < 200) return 0;
+ 	p->safe = phone_box(x, y, w, h);
+ 	p->portrait = h > w;
++	if (m == 11) return phone_map_layout(ui, p);
+ 	ids = p->home ? (ui->launcher_panel ? options : home) : (m == 6 ? original : expansion);
+ 	n = p->home ? (ui->launcher_panel ? 6 : 5) : 4;
+ 	for (k = 0; k < n; k++) {
+@@ -148,6 +193,14 @@ int kp_phone_point(const KpCanvas *canvas, KpUi *ui, int32_t *x, int32_t *y, int
+ 		if (row_height && p.row > 0) *row_height = (p.row + p.spacing) * p.window.w / d->bitmap.w;
+ 		return 1;
+ 	}
++	for (k = 0; p.custom[0].w && k < 2; k++) {
++		PhoneBox hit = p.custom[k], src = phone_map_source[k];
++		if (!phone_inside(hit, *x, *y)) continue;
++		*x = src.x + (*x - hit.x) * src.w / hit.w;
++		*y = src.y + (*y - hit.y) * src.h / hit.h;
++		if (row_height) *row_height = kp_ui_list_row_height(ui, ui->menus.map_list) * hit.h / src.h;
++		return 1;
++	}
+ 	for (k = 0; k < p.count; k++) {
+ 		const KpUiControl *c = &ui->controls[p.rows[k].control];
+ 		if (!phone_inside(p.rows[k].hit, *x, *y)) continue;
+@@ -383,7 +436,15 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 	line = kp_ui_nearest_colour(rgb, NULL, 59, 86, 99);
+ 	light = kp_ui_nearest_colour(rgb, NULL, 135, 180, 165);
+ 	fill = kp_ui_nearest_colour(rgb, NULL, 5, 12, 20);
+-	if (p.home) {
++	if (p.custom[0].w) {
++		src = phone_fit(phone_box(0, 0, 640, 480), w, h);
++		phone_blit(out, &ui->glue.background, src, full, 0);
++		for (k = 0; k < 2; k++) {
++			PhoneBox b = p.custom[k];
++			phone_panel(out, phone_centre(b, b.w + 6, b.h + 6), 0, line, light, fill);
++			phone_blit(out, &ui->controls[ui->menus.screen].bitmap, phone_map_source[k], b, 0);
++		}
++	} else if (p.home) {
+ 		PhoneBox art[4];
+ 		src = phone_fit(phone_box(0, 0, 640, 480), w, h);
+ 		src.x /= 2;
+@@ -411,9 +472,12 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 	for (k = 0; k < p.count && !(p.home && p.popup >= 0); k++) {
+ 		KpUiControl *control = &ui->controls[p.rows[k].control];
+ 		PhoneBox hit = p.rows[k].hit;
+-		if (p.home || k == 3) {
++		if (p.home || p.custom[0].w || k == 3) {
++			const uint8_t *label = control->text;
++			if (p.custom[0].w && label && *label && (control->flags & KP_UI_HOTKEY_PREFIX)) control->text++;
+ 			phone_panel(out, hit, (control->flags & KP_UI_HOVER) != 0, line, light, fill);
+ 			phone_label(ui, out, control, hit, 0, p.portrait);
++			control->text = label;
+ 		} else {
+ 			PhoneBox figure = hit, title = hit;
+ 			if (p.portrait) {

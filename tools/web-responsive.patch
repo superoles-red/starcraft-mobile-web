@@ -1,0 +1,549 @@
+diff --git a/native/kp_app/kp_hud.c b/native/kp_app/kp_hud.c
+index ac9239d..b782823 100644
+--- a/native/kp_app/kp_hud.c
++++ b/native/kp_app/kp_hud.c
+@@ -13,6 +13,7 @@
+  * screen's centre with the glue's palette.
+  */
+ #include "kp_hud.h"
++#include "kp_responsive.h"
+ 
+ #include <math.h>
+ #include <stdio.h>
+@@ -1017,6 +1018,16 @@ KpGlueEvent kp_glue_frame(KpGlue *g, int32_t w, int32_t h, uint32_t now_ms, int
+ }
+ 
+ 
++static int32_t glue_point(const KpGlue *g, int32_t *x, int32_t *y)
++{
++	int32_t height = 0;
++	if (!kp_phone_point(&g->canvas, g->ui, x, y, &height)) {
++		*x -= g->place_x;
++		*y -= g->place_y;
++	}
++	return height;
++}
++
+ void kp_glue_input(KpGlue *g, int event, int32_t lx, int32_t ly)
+ {
+ 	KpUi *ui = g->ui;
+@@ -1025,8 +1036,9 @@ void kp_glue_input(KpGlue *g, int event, int32_t lx, int32_t ly)
+ 	kp_ui_set_keys(ui, ui->input.keys[0], ui->input.keys[1], ui->input.keys[2], g->buttons);
+ 	memset(&e, 0, sizeof e);
+ 	e.type = (uint16_t)event;
+-	e.x = (int16_t)(lx - g->place_x);
+-	e.y = (int16_t)(ly - g->place_y);
++	(void)glue_point(g, &lx, &ly);
++	e.x = (int16_t)lx;
++	e.y = (int16_t)ly;
+ 	if (sleeping(g)) {
+ 		/* the Sleep takes no input (RunGlueLoop's); the next screen's idle events carry the pointer where it is */
+ 		ui->mouse_x = e.x;
+@@ -1038,13 +1050,17 @@ void kp_glue_input(KpGlue *g, int event, int32_t lx, int32_t ly)
+ 
+ void kp_glue_wheel(KpGlue *g, int rows, int32_t lx, int32_t ly)
+ {
+-	if (!sleeping(g)) kp_ui_wheel(g->ui, rows, lx - g->place_x, ly - g->place_y);
++	(void)glue_point(g, &lx, &ly);
++	if (!sleeping(g)) kp_ui_wheel(g->ui, rows, lx, ly);
+ }
+ 
+ int32_t kp_glue_list_row(const KpGlue *g, int32_t lx, int32_t ly)
+ {
++	int32_t height, row;
+ 	if (sleeping(g)) return 0;
+-	return kp_ui_list_row_height(g->ui, kp_ui_scroll_list_at(g->ui, lx - g->place_x, ly - g->place_y, 0));
++	height = glue_point(g, &lx, &ly);
++	row = kp_ui_list_row_height(g->ui, kp_ui_scroll_list_at(g->ui, lx, ly, 0));
++	return row && height ? height : row;
+ }
+ 
+ void kp_glue_key(KpGlue *g, int down, uint16_t vk, int repeating)
+diff --git a/native/kp_present/kp_canvas.c b/native/kp_present/kp_canvas.c
+index 31ede2a..da5d370 100644
+--- a/native/kp_present/kp_canvas.c
++++ b/native/kp_present/kp_canvas.c
+@@ -8,6 +8,10 @@
+ #include <math.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <stdlib.h>
++
++#define KP_PHONE_IMPLEMENTATION
++#include "kp_responsive.h"
+ 
+ #define FLAG_BACKDROP 0x10000000 /* a dialog composited onto the backdrop (the in-game menus): under the console */
+ 
+@@ -346,6 +350,10 @@ int kp_canvas_compose_screen(KpCanvas *c, KpUi *ui, int32_t w, int32_t h, int32_
+ 	if (resize(c, w, h) != 0) return -1;
+ 	c->place_count = 0;
+ 	kp_ui_canvas_begin(ui, &c->canvas);
++	if (phone_draw(c, ui)) {
++		add_place(c, screen, x, y);
++		return finish(c, ui);
++	}
+ 	if (screen < 0) kp_ui_canvas_fill(&c->canvas, 0, 0, w, h, 0);
+ 	for (k = kp_ui_screen_layer(ui, -1); k >= 0; k = kp_ui_screen_layer(ui, k)) { /* each over the ones before it */
+ 		const KpUiControl *d = &ui->controls[k];
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+new file mode 100644
+index 0000000..5ebc9c2
+--- /dev/null
++++ b/native/kp_present/kp_responsive.h
+@@ -0,0 +1,456 @@
++/* Phone launcher. Frame geometry lives here so mouse buttons, touch, captured
++ * sliders, wheel and list swipes all address the same native controls. The
++ * engine remains responsible for animation, focus, sound and dialog state. */
++#ifndef KP_RESPONSIVE_H
++#define KP_RESPONSIVE_H
++#include "kp_present.h"
++
++int kp_phone_point(const KpCanvas *canvas, KpUi *ui, int32_t *x, int32_t *y, int32_t *row_height);
++
++#ifdef KP_PHONE_IMPLEMENTATION
++#ifdef KP_PHONE_BRIEFING
++static int kp_phone_briefing_point(const KpCanvas *, KpUi *, int32_t *, int32_t *, int32_t *);
++static int kp_phone_briefing_draw(KpCanvas *, KpUi *);
++#endif
++
++typedef struct { int x, y, w, h; } PhoneBox;
++typedef struct { PhoneBox hit; int control; } PhoneRow;
++typedef struct {
++	int home, portrait, count, popup, list, row, spacing, list_y, nrows;
++	PhoneBox safe, window;
++	PhoneRow rows[6];
++} PhoneLayout;
++
++static int phone_min(int a, int b) { return a < b ? a : b; }
++static int phone_max(int a, int b) { return a > b ? a : b; }
++static PhoneBox phone_box(int x, int y, int w, int h)
++{
++	PhoneBox b = { x, y, w, h };
++	return b;
++}
++static PhoneBox phone_centre(PhoneBox area, int w, int h)
++{
++	return phone_box(area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h);
++}
++static PhoneBox phone_fit(PhoneBox area, int w, int h)
++{
++	int width = phone_min(area.w, area.h * w / h);
++	return phone_centre(area, width, width * h / w);
++}
++static int phone_inside(PhoneBox box, int x, int y)
++{
++	return x >= box.x && y >= box.y && x < box.x + box.w && y < box.y + box.h;
++}
++
++static int phone_layout(const KpCanvas *c, KpUi *ui, PhoneLayout *p)
++{
++	static const int home[] = { 2, 3, 4, 5, 8 }, options[] = { 3, 9, 4, 5, 8, 2 };
++	static const int original[] = { 7, 8, 6, 9 }, expansion[] = { 6, 7, 8, 9 };
++	int k, m = ui->menus.state, screen = ui->menus.screen;
++	const int *ids;
++	int x, y, w, h, n, gap, row, bw, top;
++	if (!ui->single_slot || (m != 0 && m != 6 && m != 22) || c->w < 320 || c->h < 240 ||
++		screen < 0 || screen != kp_ui_glue_screen(ui) || c->canvas.text || c->canvas.ids_next ||
++		!ui->glue.background.pixels || ui->glue.background.w != 640 || ui->glue.background.h != 480) return 0;
++	memset(p, 0, sizeof *p);
++	p->home = m == 0;
++	x = (int)ceil(c->w * c->hud_insets[0]) + 12;
++	y = (int)ceil(c->h * c->hud_insets[1]) + 10;
++	w = c->w - x - (int)ceil(c->w * c->hud_insets[2]) - 12;
++	h = c->h - y - (int)ceil(c->h * c->hud_insets[3]) - 10;
++	if (w < 260 || h < 200) return 0;
++	p->safe = phone_box(x, y, w, h);
++	p->portrait = h > w;
++	ids = p->home ? (ui->launcher_panel ? options : home) : (m == 6 ? original : expansion);
++	n = p->home ? (ui->launcher_panel ? 6 : 5) : 4;
++	for (k = 0; k < n; k++) {
++		int i = kp_ui_find_control(ui, screen, (int16_t)ids[k]);
++		if (i < 0) continue;
++		if (p->home && !(ui->controls[i].flags & KP_UI_VISIBLE)) continue;
++		if (p->home && !ui->launcher_panel && ids[k] == 2 && (ui->controls[i].flags & KP_UI_DISABLED)) continue;
++		p->rows[p->count++].control = i;
++	}
++	if (p->home) {
++		n = p->count;
++		if (n < 1) return 0;
++		gap = phone_min(h / 48, 20);
++		row = phone_min((h - gap * (n + 1)) / n, p->portrait ? 100 : 72);
++		bw = phone_min(w - 24, phone_min(row * 6, p->portrait ? 488 : 392));
++		top = y + (h - row * n - gap * (n - 1)) / 2;
++		for (k = 0; k < n; k++)
++			p->rows[k].hit = phone_box(x + (w - bw) / 2, top + k * (row + gap), bw, row);
++	} else {
++		if (p->count != 4) return 0;
++		row = phone_min(h / 7, p->portrait ? 96 : 62);
++		bw = phone_min(row * 4, w * 3 / 5);
++		p->rows[3].hit = phone_box(x + (w - bw) / 2, y + h - row - 4, bw, row);
++		h -= row + 16;
++		for (k = 0; k < 3; k++) {
++			int position = !p->portrait && k < 2 ? 1 - k : k;
++			p->rows[k].hit = p->portrait ? phone_box(x, y + k * h / 3, w, h / 3)
++				: phone_box(x + position * w / 3, y, w / 3, h);
++		}
++	}
++
++	p->popup = p->list = -1;
++	for (k = ui->open; k >= 0; k = ui->controls[k].next) {
++		const KpUiControl *d = &ui->controls[k];
++		if (k == screen || !(d->flags & KP_UI_VISIBLE) || !d->bitmap.pixels || d->bitmap.w < 1 || d->bitmap.h < 1) continue;
++		p->popup = k;
++		if (k == ui->modeless || k == ui->menus.popup) break;
++	}
++	if (p->popup >= 0) {
++		const KpUiControl *d = &ui->controls[p->popup];
++		int dw = d->bitmap.w, dh = d->bitmap.h;
++		PhoneBox area = phone_centre(p->safe, p->safe.w - 12, p->safe.h - 12);
++		p->window = phone_fit(area, dw, dh);
++		if (!p->home && dw == 380 && dh == 251) {
++			p->list = kp_ui_find_control(ui, p->popup, 6);
++			p->row = kp_ui_list_row_height(ui, p->list);
++			if (p->row > 0) {
++				const KpUiControl *l = &ui->controls[p->list];
++				p->list_y = l->top;
++				p->nrows = (l->bottom - l->top + 1) / p->row;
++				if (p->nrows > 0) {
++					p->spacing = phone_min(p->row * 3 / 2, (area.h - p->window.h) * dw / (p->window.w * p->nrows));
++					p->window = phone_centre(area, p->window.w, (dh + p->spacing * p->nrows) * p->window.w / dw);
++				}
++			}
++		}
++	}
++	return 1;
++}
++
++/* Extra space belongs to the row on both press and release. Keep the original
++ * font's proportions when drawing, with empty padding instead of tall glyphs. */
++static int phone_popup_y(const PhoneLayout *p, int dy, int draw)
++{
++	int h = p->row + p->spacing, y = dy - p->list_y;
++	if (!p->spacing || y < 0) return dy;
++	if (y >= h * p->nrows) return dy - p->spacing * p->nrows;
++	if (!draw) return p->list_y + y / h * p->row + (y % h) * p->row / h;
++	return p->list_y + (y / h) * p->row + (y % h) - p->spacing / 2;
++}
++
++int kp_phone_point(const KpCanvas *canvas, KpUi *ui, int32_t *x, int32_t *y, int32_t *row_height)
++{
++	PhoneLayout p;
++	int k;
++#ifdef KP_PHONE_BRIEFING
++	if (kp_phone_briefing_point(canvas, ui, x, y, row_height)) return 1;
++#endif
++	if (!phone_layout(canvas, ui, &p)) return 0;
++	if (p.popup >= 0) {
++		const KpUiControl *d = &ui->controls[p.popup];
++		*x = d->left + (*x - p.window.x) * d->bitmap.w / p.window.w;
++		*y = d->top + phone_popup_y(&p, (*y - p.window.y) * d->bitmap.w / p.window.w, 0);
++		if (p.row > 0 && *y - d->top >= 203 && *y - d->top < 247) *y = d->top + 224;
++		if (row_height && p.row > 0) *row_height = (p.row + p.spacing) * p.window.w / d->bitmap.w;
++		return 1;
++	}
++	for (k = 0; k < p.count; k++) {
++		const KpUiControl *c = &ui->controls[p.rows[k].control];
++		if (!phone_inside(p.rows[k].hit, *x, *y)) continue;
++		*x = ((int16_t)c->words36[0] + (int16_t)c->words36[2]) / 2;
++		*y = ((int16_t)c->words36[1] + (int16_t)c->words36[3]) / 2;
++		return 1;
++	}
++	*x = *y = -1;
++	return 1;
++}
++
++/* Pixel sources are the in-memory ZIP theme and live SMK frames. A single
++ * temporary 8-bit surface isolates their overlapping native rectangles. */
++static void phone_blit(KpUiCanvas *out, const KpUiSurface *src, PhoneBox from, PhoneBox dest, int keyed)
++{
++	int y, right = phone_min(dest.x + dest.w, out->w), bottom = phone_min(dest.y + dest.h, out->h);
++	int start = phone_max(0, dest.x);
++	if (dest.w <= 0 || dest.h <= 0 || from.x < 0 || from.y < 0 ||
++		from.x + from.w > src->w || from.y + from.h > src->h || !src->pixels) return;
++	for (y = phone_max(0, dest.y); y < bottom; y++) {
++		int x, step = from.w * 65536 / dest.w, offset = (start - dest.x) * step;
++		const uint8_t *row = src->pixels + from.x + src->w * (from.y + (y - dest.y) * from.h / dest.h);
++		uint8_t *to = out->next + 2 * (y * out->w + start);
++		for (x = start; x < right; x++, offset += step, to += 2) {
++			uint8_t v = row[offset >> 16];
++			if (!keyed || v) { to[0] = v; to[1] = 255; }
++		}
++	}
++}
++
++static void phone_panel(KpUiCanvas *out, PhoneBox b, int over, uint8_t line, uint8_t light, uint8_t fill)
++{
++	int y, corner = phone_min(b.h / 6, 12);
++	for (y = 0; y < b.h; y++) {
++		int d = phone_min(y, b.h - y - 1), inset = phone_max(corner - d, 0);
++		int x, x0 = b.x + inset, x1 = b.x + b.w - 1 - inset;
++		uint8_t *to = out->next + 2 * ((b.y + y) * out->w + x0);
++		for (x = x0; x <= x1; x++, to += 2) {
++			int border = d < 2 || x - x0 < 2 || x1 - x < 2;
++			to[0] = border ? (over || d < corner ? light : line) : fill;
++			to[1] = 255;
++		}
++	}
++}
++
++static PhoneBox phone_ink(const KpUiSurface *s, int h)
++{
++	int x, y, left = s->w, top = h, right = -1, bottom = -1;
++	for (y = 0; y < h; y++) for (x = 0; x < s->w; x++) {
++		if (!s->pixels[y * s->w + x]) continue;
++		if (x < left) left = x;
++		if (x > right) right = x;
++		if (y < top) top = y;
++		if (y > bottom) bottom = y;
++	}
++	return phone_box(left, top, right - left + 1, bottom - top + 1);
++}
++
++static void phone_label(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox slot, int race, int portrait)
++{
++	static const int16_t clip[4] = { 0, 0, 639, 95 };
++	KpUiControl saved = *c;
++	KpUiSurface *surface = ui->text.target;
++	PhoneBox ink, target;
++	int height;
++	if (!c->text || !*c->text) return;
++	memset(surface->pixels, 0, 640 * 96);
++	c->clips = -1;
++	c->extra[0] = c->extra[1] = 0;
++	c->extra[2] = 639;
++	c->extra[3] = 95;
++	c->text_format = KP_TEXT_CENTRE | KP_TEXT_VCENTRE;
++	if (!race) c->flags &= ~KP_UI_HOTKEY_PREFIX;
++	kp_ui_flc_draw_button(ui, c, 0, 0, clip);
++	*c = saved;
++	ink = phone_ink(surface, 96);
++	if (ink.w < 1 || ink.h < 1) return;
++	height = race ? phone_min(slot.h, portrait ? 75 : 62) : phone_min(slot.h * 2 / 5, portrait ? 32 : 25);
++	target = phone_fit(phone_centre(slot, slot.w - 12, height), ink.w, ink.h);
++	phone_blit(out, surface, ink, target, 1);
++}
++
++static void phone_animation(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox slot, int race)
++{
++	static const int16_t clip[4] = { 0, 0, 639, 479 };
++	KpUiSurface *s = ui->text.target;
++	const uint8_t *text = c->text;
++	int k, left = 640, top = 480, right = 0, bottom = 0, fade = -1;
++	uint16_t opacity = 0;
++	PhoneBox bounds, target;
++	if (c->left < 0 || c->top < 0 || c->left >= 640 || c->top >= 480) return;
++	memset(s->pixels, 0, 640 * 480);
++	for (k = c->clips; k >= 0; k = ui->flc[k].next) {
++		KpUiFlcClip *f = &ui->flc[k];
++		if (f->flags & 8) continue; /* hover ornament, outside the steady footprint */
++		left = phone_min(left, c->left + f->x);
++		top = phone_min(top, c->top + f->y);
++		right = phone_max(right, c->left + f->x + f->w);
++		bottom = phone_max(bottom, c->top + f->y + f->h);
++		if (race && (f->flags & 2) && fade < 0) {
++			fade = k;
++			opacity = f->level;
++			f->level = (uint16_t)(70 + opacity * 3 / 10); /* visible without mouse hover */
++		}
++	}
++	c->text = NULL;
++	kp_ui_flc_draw_button(ui, c, 0, 0, clip);
++	c->text = text;
++	if (fade >= 0) ui->flc[fade].level = opacity;
++	if (!race && c->id == 2) {
++		/* Exit's movie has an opaque space matte unlike the other three. */
++		int x, y;
++		for (y = top; y < phone_min(bottom, 480); y++) for (x = left; x < phone_min(right, 640); x++) {
++			uint8_t *v = &s->pixels[y * 640 + x];
++			const uint8_t *colour = ui->glue.palette + 4 * *v;
++			if (colour[0] + colour[1] + colour[2] < 20) *v = 0;
++		}
++	}
++	if (!race && c->id == 4) {
++		int tail = kp_ui_find_control(ui, c->parent, 1);
++		if (tail >= 0) {
++			const KpUiControl *a = &ui->controls[tail];
++			int x, y;
++			if (a->image && a->left >= 0 && a->top >= 0 && a->left + a->image_w <= 640 && a->top + a->image_h <= 480) {
++				for (y = 0; y < a->image_h; y++) for (x = 0; x < a->image_w; x++) {
++					uint8_t v = a->image[y * a->image_w + x];
++					if (v) s->pixels[(a->top + y) * 640 + a->left + x] = v;
++				}
++				bottom = phone_max(bottom, a->top + a->image_h);
++			}
++		}
++	}
++	right = phone_min(right, 640);
++	bottom = phone_min(bottom, 480);
++	if (right <= left || bottom <= top) return;
++	bounds = phone_box(left, top, right - left, bottom - top);
++	target = phone_fit(slot, bounds.w, bounds.h);
++	/* Keep the hover animation's extra extent. Its transform follows the
++	 * stationary disk instead of moving the figure as hover changes. */
++	if (c->flags & KP_UI_HOVER) {
++		int l = phone_min(left, c->left), t = phone_min(top, c->top);
++		int r = phone_max(right, phone_min(640, c->right + 1)), b = phone_max(bottom, phone_min(480, c->bottom + 1));
++		target.x -= (left - l) * target.w / bounds.w;
++		target.y -= (top - t) * target.h / bounds.h;
++		target.w = (r - l) * target.w / bounds.w;
++		target.h = (b - t) * target.h / bounds.h;
++		bounds = phone_box(l, t, r - l, b - t);
++	}
++	phone_blit(out, s, bounds, target, 1);
++}
++
++static void phone_dialog(KpUiCanvas *out, KpUi *ui, const PhoneLayout *p, uint8_t fill, uint8_t line_colour, uint8_t light)
++{
++	const KpUiSurface *s = &ui->controls[p->popup].bitmap;
++	PhoneBox w = p->window;
++	int y, settings = p->popup == ui->modeless;
++	uint8_t key = settings && s->w > 5 && s->h > 3 ? s->pixels[3 * s->w + 5] : 0;
++	uint8_t accent[256];
++	if (settings) {
++		int i;
++		for (i = 0; i < 256; i++) {
++			const uint8_t *rgb = ui->glue.palette + 4 * i;
++			accent[i] = (uint8_t)i;
++			if (rgb[2] > 2 * rgb[1] && rgb[2] > 2 * rgb[0]) accent[i] = line_colour;
++			if (rgb[0] > 2 * rgb[1] && rgb[0] > 2 * rgb[2]) accent[i] = light;
++			if (i == key || !i) accent[i] = fill;
++		}
++	}
++	if (settings) phone_panel(out, phone_centre(w, w.w + 6, w.h + 6), 0, line_colour, light, fill);
++	for (y = 0; y < w.h; y++) {
++		int y0 = y * s->w / w.w, sy = phone_popup_y(p, y0, 1);
++		int row = y0 - p->list_y, step = p->row + p->spacing;
++		int gutter = p->spacing && row >= 0 && row < p->nrows * step &&
++			(row % step < p->spacing / 2 || row % step >= p->spacing / 2 + p->row);
++		int x, index = 0, inc = s->w * 65536 / w.w;
++		uint8_t *to = out->next + 2 * ((w.y + y) * out->w + w.x);
++		const uint8_t *from = s->pixels + phone_min(s->h - 1, phone_max(0, sy)) * s->w;
++		const uint8_t *line = s->pixels + phone_min(s->h - 1, phone_popup_y(p, y0, 0)) * s->w;
++		for (x = 0; x < w.w; x++, index += inc, to += 2) {
++			int sx = index >> 16;
++			if (p->spacing && (sx <= 12 || sx >= s->w - 28)) to[0] = line[sx];
++			else if (gutter) to[0] = 0;
++			else if (settings) to[0] = accent[from[sx]];
++			else to[0] = from[sx];
++		}
++	}
++	if (settings) {
++		int i;
++		for (i = ui->controls[p->popup].child; i >= 0; i = ui->controls[i].next) {
++			KpUiControl *item = &ui->controls[i];
++			PhoneBox slot;
++			const uint8_t *title;
++			if (!(item->flags & KP_UI_VISIBLE) || (item->type != 9 && item->type != 11) || !item->text) continue;
++			slot = phone_box(w.x + item->left * w.w / s->w, w.y + item->top * w.w / s->w,
++				(item->right - item->left + 1) * w.w / s->w, (item->bottom - item->top + 1) * w.w / s->w);
++			kp_ui_canvas_fill(out, slot.x, slot.y, slot.w, slot.h, fill);
++			title = item->text;
++			if (!strcmp((const char *)title, "Digital Volume")) item->text = (const uint8_t *)"Effects Volume";
++			phone_label(ui, out, item, phone_centre(slot, slot.w, slot.h * 2), 0, 0);
++			item->text = title;
++		}
++	}
++}
++
++static int phone_draw(KpCanvas *c, KpUi *ui)
++{
++	KpUiCanvas *out = &c->canvas;
++	KpUiText saved;
++	KpUiSurface scratch;
++	PhoneLayout p;
++	PhoneBox full, src;
++	uint8_t rgb[768], line, light, fill;
++	int k, w = out->w, h = out->h;
++#ifdef KP_PHONE_BRIEFING
++	if (kp_phone_briefing_draw(c, ui)) return 1;
++#endif
++	if (!phone_layout(c, ui, &p)) return 0;
++	if (out->scratch_size < 640 * 480) {
++		uint8_t *more = (uint8_t *)realloc(out->scratch, 640 * 480);
++		if (!more) return 0;
++		out->scratch = more;
++		out->scratch_size = 640 * 480;
++	}
++	scratch.w = 640;
++	scratch.h = 480;
++	scratch.pixels = out->scratch;
++	saved = ui->text;
++	ui->text.target = &scratch;
++	ui->text.log = NULL;
++	ui->text.plotted = NULL;
++	full = phone_box(0, 0, w, h);
++	for (k = 0; k < 256; k++) memcpy(rgb + 3 * k, ui->glue.palette + 4 * k, 3);
++	line = kp_ui_nearest_colour(rgb, NULL, 59, 86, 99);
++	light = kp_ui_nearest_colour(rgb, NULL, 135, 180, 165);
++	fill = kp_ui_nearest_colour(rgb, NULL, 5, 12, 20);
++	if (p.home) {
++		PhoneBox art[4];
++		src = phone_fit(phone_box(0, 0, 640, 480), w, h);
++		src.x /= 2;
++		src.y = 480 - src.h;
++		phone_blit(out, &ui->glue.background, src, full, 0);
++		if (p.portrait) {
++			art[0] = phone_box(0, p.safe.y, w * 3 / 4, h / 5);
++			art[1] = phone_box(-w / 20, h * 17 / 25, w * 3 / 5, h * 8 / 25);
++			art[2] = phone_box(w * 3 / 5, h / 6, w * 2 / 5, h / 5);
++			art[3] = phone_box(w * 13 / 20, h * 33 / 50, w * 7 / 20, h / 7);
++		} else {
++			art[0] = phone_box(0, 0, w / 3, h / 3);
++			art[1] = phone_box(0, h * 2 / 5, w / 3, h * 3 / 5);
++			art[2] = phone_box(w * 2 / 3, h / 14, w / 3, h * 2 / 5);
++			art[3] = phone_box(w * 2 / 3, h * 3 / 5, w / 3, h / 3);
++		}
++		for (k = 0; k < 4; k++) {
++			int i = kp_ui_find_control(ui, ui->menus.screen, (int16_t)(k == 3 ? 2 : k + 3));
++			if (i >= 0) phone_animation(ui, out, &ui->controls[i], art[k], 0);
++		}
++	} else {
++		/* Keep the theme's original frame at the outside of the display. */
++		phone_blit(out, &ui->glue.background, phone_box(0, 0, 640, 480), full, 0);
++	}
++	for (k = 0; k < p.count && !(p.home && p.popup >= 0); k++) {
++		KpUiControl *control = &ui->controls[p.rows[k].control];
++		PhoneBox hit = p.rows[k].hit;
++		if (p.home || k == 3) {
++			phone_panel(out, hit, (control->flags & KP_UI_HOVER) != 0, line, light, fill);
++			phone_label(ui, out, control, hit, 0, p.portrait);
++		} else {
++			PhoneBox figure = hit, title = hit;
++			if (p.portrait) {
++				figure.w = hit.w * 3 / 5;
++				title.w = hit.w - figure.w;
++				if (k == 1) figure.x += title.w;
++				else title.x += figure.w;
++				figure.h -= 12;
++				figure.y += 6;
++			} else {
++				int label = phone_min(78, hit.h / 5);
++				figure.h -= label;
++				title.h = label;
++				title.y += figure.h;
++				figure.w -= 12;
++				figure.x += 6;
++			}
++			phone_animation(ui, out, control, figure, 1);
++			phone_label(ui, out, control, title, 1, p.portrait);
++		}
++	}
++	if (p.popup >= 0) {
++		/* A modal keeps its native live surroundings but fades them into the background. */
++		uint8_t shade[256];
++		int i;
++		for (i = 0; i < 256; i++) {
++			const uint8_t *colour = rgb + 3 * i;
++			shade[i] = i ? kp_ui_nearest_colour(rgb, NULL, colour[0] / 3, colour[1] / 3, colour[2] / 3) : 0;
++		}
++		for (i = 0; i < w * h * 2; i += 2) out->next[i] = shade[out->next[i]];
++		phone_dialog(out, ui, &p, fill, line, light);
++	}
++	ui->text = saved;
++	return 1;
++}
++#ifdef KP_PHONE_BRIEFING
++#include "kp_phone_briefing.h"
++#endif
++#endif
++#endif

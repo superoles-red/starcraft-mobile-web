@@ -1,0 +1,241 @@
+diff --git a/native/kp_core/src/ui/kp_ui_menus.c b/native/kp_core/src/ui/kp_ui_menus.c
+--- a/native/kp_core/src/ui/kp_ui_menus.c
++++ b/native/kp_core/src/ui/kp_ui_menus.c
+@@ -115,6 +115,11 @@
+ #define ID_LANGUAGE_TEXT 5      /* and button */
+ #define ID_LANGUAGE_SPEECH_LABEL 6
+ #define ID_LANGUAGE_SPEECH 7
++#define R_WEB_CONTINUE 100
++#define R_WEB_RANDOM 101
++#define R_WEB_CAMPAIGN 102
++#define R_WEB_FILES 103
++#define LIST_COPY_TEXT 0x10
+ #define ID_EPISODE_FIRST 6      /* 6..8: the episode buttons */
+ 
+ static KpUiMenus *mn(KpUi *ui) { return &ui->menus; }
+@@ -646,7 +651,11 @@
+ 	/* RunMainMenu 0x45a8b0's dispatch */
+ 	KpUiMenus *m = mn(ui);
+ 	uint16_t u = (uint16_t)r;
+-	if (u > 0xfff0) screen_ended(ui, STATE_MAIN, KP_UI_MENU_STATE);
++	if (r == R_WEB_CONTINUE) screen_ended(ui, STATE_MAIN, KP_UI_MENU_LOAD_SAVE);
++	else if (r == R_WEB_RANDOM) screen_ended(ui, STATE_PLAY_CUSTOM, KP_UI_MENU_STATE);
++	else if (r == R_WEB_CAMPAIGN) screen_ended(ui, m->expansion ? STATE_EXP_CAMPAIGN : STATE_CAMPAIGN, KP_UI_MENU_STATE);
++	else if (r == R_WEB_FILES) screen_ended(ui, STATE_MAIN, KP_UI_MENU_EXIT);
++	else if (u > 0xfff0) screen_ended(ui, STATE_MAIN, KP_UI_MENU_STATE);
+ 	else if (u == 0xfff0) screen_ended(ui, m->state, KP_UI_MENU_STATE);
+ 	else if (r == R_EXIT) screen_ended(ui, m->state, KP_UI_MENU_EXIT);
+ 	else if (r == R_SINGLE) {
+@@ -837,6 +846,64 @@
+ 	}
+ }
+ 
++/* Reuse the existing menu's controls and animated decorations. Labels and actions are arranged by the web host. */
++static void launcher_panel(KpUi *ui, int32_t dialog, int settings)
++{
++	static const int16_t IDS[] = { 2, 3, 4, 5, 8, 9 };
++	static const char *const MAIN[] = { "Continue", "StarCraft", "Brood War", "Random Map", "Options", NULL };
++	static const char *const SETTINGS[] = { "Back", "Sound", "View Intro", "Show Credits", "Game Files", "Video" };
++	const char *const *labels = settings ? SETTINGS : MAIN;
++	int k;
++	ui->launcher_panel = (uint8_t)settings;
++	for (k = 0; k < (int)(sizeof IDS / sizeof IDS[0]); k++) {
++		int32_t c = kp_ui_find_control(ui, dialog, IDS[k]);
++		const char *label = !settings && IDS[k] == 2 && !ui->slot_available ? NULL : labels[k];
++		if (c < 0) continue;
++		kp_ui_set_control_text(ui, c, (const uint8_t *)label);
++		kp_ui_set_enabled(ui, c, label != NULL && (settings || IDS[k] != 5 || ui->maps_available));
++	}
++	kp_ui_mark_dirty(ui, dialog);
++}
++
++static int launcher_button(KpUi *ui, int32_t dialog, int result)
++{
++	KpUiMenus *m = mn(ui);
++	if (ui->launcher_panel) {
++		switch (result) {
++		case 2: launcher_panel(ui, dialog, 0); return 1;
++		case 3: kp_ui_options_dialog(ui, KP_UI_OPTIONS_SOUND); return 1;
++		case 4: ui->result = R_INTRO; break;
++		case 5: ui->result = R_CREDITS; break;
++		case 8: ui->result = R_WEB_FILES; break;
++		case 9: kp_ui_options_dialog(ui, KP_UI_OPTIONS_VIDEO); return 1;
++		default: return 1;
++		}
++	} else {
++		switch (result) {
++		case 2:
++			if (!ui->slot_available) return 1;
++			ui->result = R_WEB_CONTINUE;
++			break;
++		case 3: case 4:
++			m->expansion = result == 4;
++			m->multiplayer = 0;
++			ui->result = R_WEB_CAMPAIGN;
++			break;
++		case 5:
++			if (!ui->maps_available) return 1;
++			m->expansion = 1;
++			m->multiplayer = 0;
++			m->create.visited = 0;
++			ui->result = R_WEB_RANDOM;
++			break;
++		case 8: launcher_panel(ui, dialog, 1); return 1;
++		default: return 1;
++		}
++	}
++	kp_ui_glue_slide_out(ui, dialog);
++	return 1;
++}
++
+ static int main_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ {
+ 	/* MainMenuDialogProc 0x45ac60 */
+@@ -849,7 +916,11 @@
+ 	case KP_UI_CREATE: {
+ 		static const int16_t UNSUPPORTED[2] = { ID_MAIN_EDITOR, ID_MAIN_MULTI };
+ 		version_label(ui, self);
+-		hide_unsupported_labels(ui, self, UNSUPPORTED, ui->net != NULL ? 1 : 2);
++		if (ui->single_slot) {
++			static const int16_t AUXILIARY[] = { ID_MAIN_VERSION, R_LANGUAGE };
++			hide_unsupported_labels(ui, self, AUXILIARY, 2);
++			launcher_panel(ui, self, ui->launcher_panel);
++		} else hide_unsupported_labels(ui, self, UNSUPPORTED, ui->net != NULL ? 1 : 2);
+ 		kp_ui_glue_activate(ui, self, THEME_MAIN);
+ 		(void)base(ui, d, e);
+ 		if (!ui->music.playing) kp_ui_music_play(ui, KP_UI_TITLE_MUSIC);
+@@ -860,8 +931,10 @@
+ 		int k;
+ 		memset(procs, 0, sizeof procs);
+ 		for (k = 1; k <= 4; k++) procs[k] = kp_ui_flc_button_proc; /* 0x5081d0 */
+-		procs[ID_MAIN_EDITOR - 1] = unsupported_button_proc;
+-		if (ui->net == NULL) procs[ID_MAIN_MULTI - 1] = unsupported_button_proc;
++		if (!ui->single_slot) {
++			procs[ID_MAIN_EDITOR - 1] = unsupported_button_proc;
++			if (ui->net == NULL) procs[ID_MAIN_MULTI - 1] = unsupported_button_proc;
++		}
+ 		procs[7] = procs[8] = kp_ui_text_button_proc;
+ 		procs[9] = kp_ui_type_interact(10);
+ 		procs[R_LANGUAGE - 1] = kp_ui_text_button_proc; /* 0x5081d0's eleventh (no record of the original's has it) */
+@@ -871,6 +944,7 @@
+ 		break;
+ 	}
+ 	case KP_UI_CLOSE:
++		if (ui->single_slot) return launcher_button(ui, self, ui->result);
+ 		switch (ui->result) {
+ 		case R_SINGLE: /* the expansion's data are present: ChooseGameMode 0x45a750 (no CD check in multiplayer) */
+ 		case R_MULTI: game_mode_popup(ui); return 1;
+@@ -1590,24 +1664,42 @@
+ 	KpUiMenus *m = mn(ui);
+ 	int32_t self = (int32_t)(d - ui->controls), list;
+ 	const uint8_t *table;
+-	int count = 0, k, s;
++	int count = 0, k, s, selected = KP_UI_LIST_NONE;
++	if (is_wheel(e)) return wheel_list(ui, kp_ui_find_control(ui, self, ID_HISTORY_LIST), e);
+ 	if (e->type == KP_UI_USER && e->code == KP_UI_CREATE) { /* InitMissionHistoryList 0x460450 */
+ 		table = campaign_table(ui, m->expansion, m->history_table, &count);
+ 		if ((list = kp_ui_find_control(ui, self, ID_HISTORY_LIST)) >= 0 && table != NULL) {
+ 			ui->controls[list].flags |= LIST_FLAG;
+ 			kp_ui_list_redraw(ui, list, 0);
+ 			for (k = 0; k < count && row16(table + 8 * k, 2) != 0; k++) {
+-				if (row16(table + 8 * k, 2) > (uint32_t)m->history_progress || row16(table + 8 * k, 0) == 0) continue;
+-				s = kp_ui_list_add(ui, list, kp_ui_tbl(ui, KP_UI_GLUHIST, row16(table + 8 * k, 0)), 0);
+-				kp_ui_list_set_data(ui, list, s, (uint32_t)k);
++				const uint8_t *row = table + 8 * k;
++				uint16_t title = row16(row, 0), mission = row16(row, 2);
++				const uint8_t *label;
++				if (!title) continue;
++				label = kp_ui_tbl(ui, KP_UI_GLUHIST, title);
++				if (ui->single_slot) {
++					char line[180];
++					unsigned state = mission < sizeof ui->launcher_missions ? ui->launcher_missions[mission] : 0;
++					if (!state && row[7]) continue; /* an undiscovered branch stays hidden */
++					if (row16(row, 4) != 0) state = mission <= (uint32_t)m->history_progress;
++					snprintf(line, sizeof line, "%s%s", state == 2 ? "Done - " : !state ? "Locked - " : "", (const char *)label);
++					s = kp_ui_list_add(ui, list, (const uint8_t *)line, LIST_COPY_TEXT);
++					if (state && s != KP_UI_LIST_NONE) selected = s;
++					kp_ui_list_set_data(ui, list, s, (uint32_t)k | (state ? 0u : 0x80000000u));
++				} else if (mission <= (uint32_t)m->history_progress) {
++					s = kp_ui_list_add(ui, list, label, 0);
++					kp_ui_list_set_data(ui, list, s, (uint32_t)k);
++				}
+ 			}
+ 			kp_ui_list_redraw(ui, list, 1);
+-			kp_ui_list_select(ui, list, ui->single_slot ? kp_ui_list_count(ui, list) - 1 : 0);
++			kp_ui_list_select(ui, list, ui->single_slot ? selected : 0);
+ 		}
+ 	} else if (e->type == KP_UI_USER && e->code == KP_UI_CLOSE) { /* MissionHistoryPopupClose 0x4604e0 */
+ 		if (ui->result == R_OK && (list = kp_ui_find_control(ui, self, ID_HISTORY_LIST)) >= 0
+ 			&& (s = kp_ui_list_selection(ui, list)) != KP_UI_LIST_NONE) {
+-			m->history_row = (int32_t)kp_ui_list_data(ui, list, s);
++			uint32_t row = kp_ui_list_data(ui, list, s);
++			if (row & 0x80000000u) return 1;
++			m->history_row = (int32_t)row;
+ 		}
+ 	}
+ 	return popup_proc(ui, d, e);
+@@ -1729,12 +1821,13 @@
+ 		m->campaign_dialog = self;
+ 		kp_ui_glue_init_dialog(ui, self, procs, 11, THEME_CAMPAIGN);
+ 		if (ui->single_slot) {
+-			int32_t load = kp_ui_find_control(ui, self, 5);
+-			int32_t custom = kp_ui_find_control(ui, self, ID_CAMPAIGN_CUSTOM);
+-			int32_t replay = kp_ui_find_control(ui, self, ID_CAMPAIGN_REPLAY);
+-			if (load >= 0) kp_ui_set_enabled(ui, load, ui->slot_available);
+-			if (custom >= 0) kp_ui_set_enabled(ui, custom, ui->maps_available);
+-			if (replay >= 0) kp_ui_set_enabled(ui, replay, 0);
++			int32_t back = kp_ui_find_control(ui, self, 9);
++			static const int16_t HIDDEN[] = { 5, ID_CAMPAIGN_CUSTOM, ID_CAMPAIGN_REPLAY };
++			for (int i = 0; i < 3; i++) {
++				int32_t control = kp_ui_find_control(ui, self, HIDDEN[i]);
++				if (control >= 0) kp_ui_set_visible(ui, control, 0);
++			}
++			if (back >= 0) kp_ui_set_control_text(ui, back, (const uint8_t *)"Back");
+ 		}
+ 		kp_ui_glue_slide_in(ui, self, SLIDES, 2, 0);
+ 		break;
+@@ -3152,7 +3245,7 @@
+ 		}
+ 	} else if (r == R_CREATE_CANCEL || r == -3) {
+ 		c->replay_read = 0;
+-		screen_ended(ui, m->expansion ? STATE_EXP_CAMPAIGN : STATE_CAMPAIGN, KP_UI_MENU_STATE);
++		screen_ended(ui, ui->single_slot ? STATE_MAIN : m->expansion ? STATE_EXP_CAMPAIGN : STATE_CAMPAIGN, KP_UI_MENU_STATE);
+ 	} else {
+ 		screen_ended(ui, STATE_MAIN, KP_UI_MENU_STATE);
+ 	}
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -1598,6 +1598,8 @@
+ 	                                       * forgotten at a new game's console, kp_ui_hud_create) */
+ 	uint8_t result_kind;             /* the result it shows (KP_EVENT_GAME_RESULT's a) */
+ 	uint8_t slot_available, maps_available; /* the single-slot host's resume and local maps */
++	uint8_t launcher_panel;         /* 0 main actions, 1 options */
++	uint8_t launcher_missions[256]; /* 0 locked, 1 available, 2 completed, by campaign mission id */
+ 	uint32_t episode_progress[6];          /* that host's highest known mapdata index per campaign */
+ 	uint32_t map_shuffle;                  /* an independent initial map choice, outside the simulation */
+ 	uint8_t single_slot;             /* host handles saving and resuming, without the named save dialogs */
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -139,7 +139,7 @@
+ EM_JS(int, launcher_known, (const char *key), {
+ 	const name = UTF8ToString(key);
+ 	const l = Module.kpLauncher;
+-	return (l.unlocked || []).includes(name) || (l.completed || []).includes(name) ? 1 : 0;
++	return (l.completed || []).includes(name) ? 2 : (l.unlocked || []).includes(name) ? 1 : 0;
+ })
+ 
+ EM_JS(int, launcher_shuffle, (void), { return Math.random() * 0x100000000 | 0; })
+@@ -158,7 +158,10 @@
+ 			const KpCampaignRow *r = t->rows + j;
+ 			char key[64];
+ 			if (!r->mission || r->cinematic || !kp_campaign_mission_name(c, r->mission, key, sizeof key)) continue;
+-			if (first || launcher_known(key)) f->ui->episode_progress[(t->expansion ? 3 : 0) + t->race] = r->mission;
++			int known = launcher_known(key);
++			if (first && !known) known = 1;
++			if (known) f->ui->episode_progress[(t->expansion ? 3 : 0) + t->race] = r->mission;
++			if (r->mission < sizeof f->ui->launcher_missions) f->ui->launcher_missions[r->mission] = (uint8_t)known;
+ 			if (!strstr(key, "/tutorial")) first = 0;
+ 		}
+ 	}
