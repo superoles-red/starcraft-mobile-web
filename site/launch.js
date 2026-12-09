@@ -13,6 +13,7 @@ const reopen = document.getElementById('reopen');
 const safeAreaProbe = document.getElementById('safe-area');
 const coreName = 'koprulu-core.mpq';
 const localesName = 'koprulu-locales.mpq';
+const bonusLocalesName = 'koprulu-bonus-ruru.mpq';
 const uiName = 'starcraft-ui.kpd';
 const packPath = 'generated/repack/';
 const params = new URLSearchParams(location.search);
@@ -71,10 +72,6 @@ function restartForUpdate() {
   restartingForUpdate = true;
   location.reload();
 }
-
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && navigator.onLine && menuFiles && registration) registration.update().catch(() => {});
-});
 
 workers?.addEventListener('controllerchange', () => {
   const next = workers.controller;
@@ -293,12 +290,14 @@ async function launch(mission = '') {
   const maps = gameMaps();
   const archiveNames = new Set(library.archives.map(entry => entry.name));
   const hasRussian = archiveNames.has(localesName) && archiveNames.has('koprulu-locale-ruru.mpq');
-  const [core, mapFiles, hudFont, remastered, locales] = await Promise.all([
+  const [core, mapFiles, hudFont, remastered, locales, bonusLocales] = await Promise.all([
     readBytes(packPath + coreName),
     Promise.all(maps.map(async map => ({ ...map, data: await readBytes(map.path) }))),
     readBytes('./ui/Exo2.ttf'),
     readRemasteredUI(library.archives),
     hasRussian ? readBytes(packPath + localesName) : null,
+    hasRussian && archiveNames.has(bonusLocalesName) ? readBytes(packPath + bonusLocalesName) : null,
+    document.fonts.load('650 20px "Exo 2"').catch(() => {}),
   ]);
   if (core.length < 32 || core[0] !== 0x4d || core[1] !== 0x50 || core[2] !== 0x51 || core[3] !== 0x1a) {
     throw new Error('Повреждён основной игровой архив.');
@@ -356,6 +355,7 @@ async function launch(mission = '') {
       if (type === 'menu' || type === 'briefing' || type === 'playing' || type === 'loaded') refreshViewport();
       if (type === 'menu') {
         atMenu = true;
+        activeGame = null;
         if (extra) config.menuUI.setLanguage(extra);
       }
       if (type === 'briefing' || type === 'playing' || type === 'loaded') atMenu = false;
@@ -413,6 +413,7 @@ async function launch(mission = '') {
       if (remastered.head) fs.writeFile('/data/' + packPath + uiName, remastered.head, { canOwn: true });
       fs.writeFile('/data/' + packPath + coreName, core, { canOwn: true });
       if (locales) fs.writeFile('/data/' + packPath + localesName, locales, { canOwn: true });
+      if (bonusLocales) fs.writeFile('/data/' + packPath + bonusLocalesName, bonusLocales, { canOwn: true });
       fs.writeFile('/data/generated/web_sizes.txt', sizes);
       if (mapFiles.length) fs.mkdirTree('/data/maps');
       for (const map of mapFiles) {

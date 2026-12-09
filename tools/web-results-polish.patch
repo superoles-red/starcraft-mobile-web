@@ -1,0 +1,282 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index b6423c9..062b760 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -10,6 +10,7 @@
+ #include "kp_flow.h"
+ #include "kp_gametype.h"
+ #include "kp_ids.h"
++#include "kp_mpq.h"
+ #include "kp_net_sock.h"
+ #include "kp_netplay.h"
+ #include "kp_netsave.h"
+@@ -136,6 +137,12 @@ EM_JS(int, launcher_option, (const char *key), {
+ 	return l && (!key || l[UTF8ToString(key)]) ? 1 : 0;
+ })
+ 
++EM_JS(void, launcher_wait_for_save, (void), {
++	const launcher = Module.kpLauncher;
++	launcher.returnReady = false;
++	Promise.resolve(launcher._commit).finally(() => { launcher.returnReady = true; });
++})
++
+ EM_JS(int, launcher_known, (const char *key), {
+ 	const name = UTF8ToString(key);
+ 	const l = Module.kpLauncher;
+@@ -143,7 +150,7 @@ EM_JS(int, launcher_known, (const char *key), {
+ })
+ 
+ EM_JS(void, launcher_string, (const char *key, char *out, int size), {
+-	const text = String(Module.kpLauncher[UTF8ToString(key)] || "").replace(/[^ -~]/g, "");
++	const text = String(Module.kpLauncher[UTF8ToString(key)] || "");
+ 	stringToUTF8(text, out, size);
+ })
+ 
+@@ -153,6 +160,11 @@ static void launcher_save_details(KpFlow *f)
+ 	KpUi *ui = f->ui;
+ 	char mission[64];
+ 	launcher_string("saveTitle", ui->launcher_save_caption, sizeof ui->launcher_save_caption);
++	if (kp_ui_web_russian(ui)) {
++		char title[sizeof ui->launcher_save_caption];
++		launcher_string("saveTitleRussian", title, sizeof title);
++		if (title[0]) snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s", title);
++	}
+ 	launcher_string("saveTime", ui->launcher_save_time, sizeof ui->launcher_save_time);
+ 	launcher_string("saveMission", mission, sizeof mission);
+ 	if (!ui->launcher_save_caption[0]) {
+@@ -796,6 +808,12 @@ int kp_flow_watch(KpFlow *f, const char *address, char *why, size_t why_size)
+ /* The game's console, world, session and seats freed (Storm's game and the LastReplay left to destroy_scene). */
+ static void free_scene(KpFlow *f)
+ {
++	free(f->bonus_strings);
++	f->bonus_strings = NULL;
++	if (f->ui) {
++		f->ui->bonus_strings = NULL;
++		f->ui->bonus_strings_size = 0;
++	}
+ 	if (f->hud_on && f->session && f->session->g) end_console(f);
+ 	end_hud(f);
+ 	/* only a world that stands (a build that fails frees its own): a flow freed before its host was set has none */
+@@ -2776,6 +2794,20 @@ static int build_scene(KpFlow *f, char *err, size_t err_size)
+ 		snprintf(err, err_size, "play %s: %s", entry->name, f->session->error);
+ 		return -1;
+ 	}
++	if (custom && f->launcher && kp_ui_web_russian(f->ui) &&
++		prefix_nocase(f->custom_key, MAP_DIR "/bonus/")) {
++		char member[ENTRY_PATH];
++		char why[KP_ERROR_SIZE];
++		size_t size = 0;
++		KpMpq *locales = kp_mpq_open("/data/generated/repack/koprulu-bonus-ruru.mpq", 0, why, sizeof why);
++		if (locales) {
++			snprintf(member, sizeof member, "strings\\%s.str", entry->name);
++			f->bonus_strings = kp_mpq_read(locales, member, &size, why, sizeof why);
++			(void)kp_mpq_close(locales);
++			f->ui->bonus_strings = f->bonus_strings;
++			f->ui->bonus_strings_size = size;
++		}
++	}
+ 	if (f->seats.count && seats_start(f, entry, &st, err, err_size) != 0) return -1;
+ 	if (f->playing_replay) {
+ 		int p;
+@@ -3650,10 +3682,14 @@ static void leave_game(KpFlow *f)
+ 
+ static void leave_glue_game(KpFlow *f, int state)
+ {
++	leave_game(f);
+ #ifdef __EMSCRIPTEN__
+-	if (f->launcher) { launcher_end(f, NULL); return; }
++	if (f->launcher) {
++		f->launcher_returning = 1;
++		launcher_wait_for_save();
++		return;
++	}
+ #endif
+-	leave_game(f);
+ 	kp_glue_menus(&f->glue, state);
+ }
+ 
+@@ -3710,7 +3746,7 @@ static void custom_next(KpFlow *f)
+ static void score_next(KpFlow *f)
+ {
+ #ifdef __EMSCRIPTEN__
+-	if (f->launcher) { launcher_end(f, NULL); return; }
++	if (f->launcher) { leave_glue_game(f, KP_GLUE_MAIN); return; }
+ #endif
+ 	if (f->net_game) {
+ 		/* RunScoreScreen 0x461940 in multiplayer: OK goes back by the provider (SetGlueStateFromProvider 0x457e50),
+@@ -4366,6 +4402,17 @@ void kp_flow_frame(KpFlow *f)
+ {
+ #ifdef __EMSCRIPTEN__
+ 	if (f->launcher_ended) return;
++	if (f->launcher_returning) {
++		if (!launcher_option("returnReady")) return;
++		f->launcher_returning = 0;
++		f->ui->launcher_panel = KP_UI_LAUNCHER_HOME;
++		f->ui->launcher_bonus = 0;
++		f->ui->slot_available = launcher_option("hasSave") && file_there("/prefs/launcher.kpsave");
++		if (f->ui->slot_available) launcher_save_details(f);
++		launcher_history(f);
++		kp_glue_menus(&f->glue, KP_GLUE_MAIN);
++		launcher_event("menu", "", 0, f->flags->locale);
++	}
+ #endif
+ 	tell_missing_glyphs(f);
+ 	if (f->waiting) mission_wait(f);
+diff --git a/native/kp_app/kp_flow.h b/native/kp_app/kp_flow.h
+index e421f8e..9a37d3e 100644
+--- a/native/kp_app/kp_flow.h
++++ b/native/kp_app/kp_flow.h
+@@ -177,7 +177,8 @@ struct KpNetPlay;
+ typedef struct KpFlow {
+ 	KpFlowHost host;
+ #ifdef __EMSCRIPTEN__
+-	int launcher, launcher_ended;
++	int launcher, launcher_ended, launcher_returning;
++	uint8_t *bonus_strings;
+ 	double launcher_save_at;
+ #endif
+ 	/* what the product loaded for every game (not owned; set before kp_flow_init): the original data (ADR 0018: the
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index bd75483..07a6722 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -1637,6 +1637,8 @@ struct KpUi {
+ 	uint8_t slot_available, maps_available; /* the single-slot host's resume and local maps */
+ 	uint8_t launcher_panel, launcher_touch;
+ 	uint8_t launcher_bonus_available, launcher_bonus;
++	const uint8_t *bonus_strings;
++	size_t bonus_strings_size;
+ 	uint8_t launcher_file;         /* requests picked up by the host without closing the menu */
+ 	uint8_t launcher_movies, launcher_movie; /* available mask and selected History entry */
+ 	uint8_t launcher_missions[256]; /* 0 locked, 1 available, 2 completed, by campaign mission id */
+@@ -2275,6 +2277,8 @@ void kp_ui_end_game(KpUi *ui);
+  * name; elapsed: the seconds from its start to its end, less the paused seconds the interface took off), whether the
+  * dialog was answered (OK: ui->result 7) and the release. */
+ int32_t kp_ui_score_open(KpUi *ui, const KpUiScoreData *data);
++const uint8_t *kp_ui_map_text(KpUi *ui, int64_t id);
++const uint8_t *kp_ui_briefing_goals(KpUi *ui);
+ /* GetReplayElapsedSeconds 0x480d70: the header speed's frame time by the frame, a 32-bit product. */
+ uint32_t kp_ui_replay_seconds(const struct KpGame *g);
+ void kp_ui_score_data(KpUi *ui, struct KpGame *g, int result, const char *player_name, uint32_t elapsed,
+diff --git a/native/kp_core/src/ui/kp_ui_briefing.c b/native/kp_core/src/ui/kp_ui_briefing.c
+index bd17359..b784ee5 100644
+--- a/native/kp_core/src/ui/kp_ui_briefing.c
++++ b/native/kp_core/src/ui/kp_ui_briefing.c
+@@ -94,9 +94,42 @@ static int net_room(const KpUi *ui) { return ui->menus.multiplayer && ui->net !=
+ 
+ static int32_t control_id(KpUi *ui, int16_t id) { return kp_ui_find_control(ui, br(ui)->dialog, id); }
+ 
++const uint8_t *kp_ui_map_text(KpUi *ui, int64_t id)
++{
++	const uint8_t *data = ui->bonus_strings;
++	const size_t size = ui->bonus_strings_size;
++	const uint16_t index = (uint16_t)id;
++	if (!ui->game || index == 0) return NULL;
++	if (data && size >= 2 && index <= kp_le_u16(data) && (size_t)index * 2 + 2 <= size) {
++		const uint32_t offset = kp_le_u16(data + 2 * index);
++		if (offset && offset < size && memchr(data + offset, 0, size - offset)) return data + offset;
++	}
++	return (const uint8_t *)kp_map_string(ui->game, index);
++}
++
+ static const uint8_t *map_string(KpUi *ui, uint32_t id)
+ {
+-	return ui->game != NULL ? (const uint8_t *)kp_map_string(ui->game, (int64_t)(id & 0xffff)) : NULL;
++	return kp_ui_map_text(ui, id);
++}
++
++const uint8_t *kp_ui_briefing_goals(KpUi *ui)
++{
++	KpGame *game = ui->game;
++	if (!game) return NULL;
++	const int64_t current = game->trig.objectives[game->local_player];
++	if (current || !ui->bonus_strings) return kp_ui_map_text(ui, current);
++	/* A player can start before a translated briefing reaches its objective action. */
++	for (int64_t i = 0; i < kp_briefing_count(game); i++) {
++		const uint8_t *record = kp_briefing_record(game, i);
++		if (!record || record[CONDITION_TYPE] != MISSION_BRIEFING) continue;
++		for (int k = 0; k < ACTIONS; k++) {
++			const uint8_t *a = record + RECORD_ACTIONS + k * ACTION_SIZE;
++			if (a[A_FLAGS] & A_DISABLED) continue;
++			if (a[A_ID] == 0) break;
++			if (a[A_ID] == 4) return map_string(ui, kp_le_u32(a + A_STRING));
++		}
++	}
++	return NULL;
+ }
+ 
+ /* --- the portrait slots (glubrfport.cpp) --- */
+diff --git a/native/kp_core/src/ui/kp_ui_gamemenu.c b/native/kp_core/src/ui/kp_ui_gamemenu.c
+index 7e1c9f4..0454c02 100644
+--- a/native/kp_core/src/ui/kp_ui_gamemenu.c
++++ b/native/kp_core/src/ui/kp_ui_gamemenu.c
+@@ -316,10 +316,10 @@ static int objectives_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 		                    * conditions' network.tbl texts are the multiplayer's) */
+ 			menu_frame(ui, self);
+ 			tiled_child(ui, self, ID_CANCEL);
+-			if (ui->single_slot) pause_button(ui, self, ID_CANCEL, 105, 210, 174, 42, "\x1b" "Back");
++			if (ui->single_slot) pause_button(ui, self, ID_CANCEL, 105, 210, 174, 42,
++				kp_ui_web_text(ui, "\x1b" "Back", "\x1b" "Назад"));
+ 			if ((t = kp_ui_find_control(ui, self, ID_OBJECTIVES_TEXT)) >= 0 && ui->game != NULL) {
+-				ui->controls[t].text = (const uint8_t *)kp_map_string(ui->game,
+-					(uint16_t)ui->game->trig.objectives[ui->game->local_player]);
++				ui->controls[t].text = kp_ui_briefing_goals(ui);
+ 			}
+ 			ui->menu_depth++;
+ 			break;
+diff --git a/native/kp_core/src/ui/kp_ui_hud.c b/native/kp_core/src/ui/kp_ui_hud.c
+index 542c468..00141e0 100644
+--- a/native/kp_core/src/ui/kp_ui_hud.c
++++ b/native/kp_core/src/ui/kp_ui_hud.c
+@@ -445,7 +445,7 @@ static void lb_label(KpUi *ui)
+ 		max = ui->controls[row].right + LB_GAP;
+ 		l->left = (int16_t)(max < x ? max : x);
+ 	}
+-	text = (const uint8_t *)kp_map_string(g, g->trig.lb_label);
++	text = kp_ui_map_text(ui, g->trig.lb_label);
+ 	if (text == NULL) {
+ 		if (type >= 0x11 && type <= 0x15) text = kp_ui_tbl(ui, KP_UI_STAT_TXT, (uint32_t)(LB_LABEL_UNITS + type));
+ 		else if (type >= 0x21 && type <= 0x25) text = kp_ui_tbl(ui, KP_UI_STAT_TXT, (uint32_t)(LB_LABEL_TO_GO + type));
+diff --git a/native/kp_core/src/ui/kp_ui_lines.c b/native/kp_core/src/ui/kp_ui_lines.c
+index ef68796..0fcc61b 100644
+--- a/native/kp_core/src/ui/kp_ui_lines.c
++++ b/native/kp_core/src/ui/kp_ui_lines.c
+@@ -456,8 +456,8 @@ void kp_ui_game_event(KpUi *ui, int64_t kind, int64_t a, int64_t b, int64_t c, c
+ 		break;
+ 	}
+ 	case KP_EVENT_TRIGGER_TEXT: /* Display Text 0x4b6300, Transmission 0x4b60e0: with subtitles or the action's flag */
+-		if (ui->game != NULL && ((ui->options & KP_UI_OPTION_SUBTITLES) || c)) {
+-			const uint8_t *message = (const uint8_t *)kp_map_string(ui->game, a);
++		if (ui->game != NULL && ((ui->options & KP_UI_OPTION_SUBTITLES) || c || ui->bonus_strings)) {
++			const uint8_t *message = kp_ui_map_text(ui, a);
+ 			if (ui->single_slot) message = touch_mission_hint(ui, message);
+ 			kp_ui_lines_add(ui, message, TRIGGER_COLOUR, ui->now + (uint32_t)b, 1);
+ 		}
+diff --git a/native/kp_core/src/ui/kp_ui_score.c b/native/kp_core/src/ui/kp_ui_score.c
+index 7ece8e2..dcf8af9 100644
+--- a/native/kp_core/src/ui/kp_ui_score.c
++++ b/native/kp_core/src/ui/kp_ui_score.c
+@@ -633,6 +633,10 @@ static int score_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ 		switch (e->code) {
+ 		case KP_UI_CREATE:
+ 			init_header(ui, self);
++			if (ui->single_slot) {
++				const int32_t replay = control(ui, ID_SAVE_REPLAY);
++				if (replay >= 0) kp_ui_drop_control(ui, self, replay);
++			}
+ 			kp_ui_glue_activate(ui, self, s->theme);
+ 			break;
+ 		case KP_UI_DESTROY: /* FreeScoreScreen 0x462290 (Sleep(1000) before: the host's) */
+diff --git a/native/kp_core/src/ui/kp_ui_status.c b/native/kp_core/src/ui/kp_ui_status.c
+index 7f06757..4ea32e1 100644
+--- a/native/kp_core/src/ui/kp_ui_status.c
++++ b/native/kp_core/src/ui/kp_ui_status.c
+@@ -157,7 +157,7 @@ const uint8_t *kp_ui_unit_type_name(KpUi *ui, int64_t t)
+ 	if (t < 0 || t > TYPE_NONE - 1) return EMPTY;
+ 	map = KP_DAT(g, units, unit_map_string, t);
+ 	if (map != 0) {
+-		const char *s = kp_map_string(g, map);
++		const char *s = (const char *)kp_ui_map_text(ui, map);
+ 		return s ? (const uint8_t *)s : EMPTY;
+ 	}
+ 	return stat_txt(ui, (uint32_t)(t + 1));

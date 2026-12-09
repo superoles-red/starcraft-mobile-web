@@ -87,7 +87,7 @@ export function recoverImportedProgress(fs, current) {
 
 export function saveDetails(fs, progress) {
   const save = progress.save;
-  if (!save) return {saveTitle: '', saveTime: '', saveMission: ''};
+  if (!save) return {saveTitle: '', saveTitleRussian: '', saveTime: '', saveMission: ''};
   const mission = missionPattern.exec(save.id || '');
   const campaign = save.id?.startsWith('exp') ? 'Brood War' : 'StarCraft';
   const [folder, file] = isBonusKey(save.bonus) ? save.bonus.split('/') : [];
@@ -97,8 +97,12 @@ export function saveDetails(fs, progress) {
   const saveTime = validTimestamp(timestamp) ? new Intl.DateTimeFormat('en-GB', {
     dateStyle: 'medium', timeStyle: 'short',
   }).format(new Date(timestamp)).replace(',', '') : '';
-  return {saveTitle: (title || 'Saved Game').normalize('NFKD').replace(/[^ -~]/g, '').slice(0, 65),
-    saveTime, saveMission: mission ? save.id : ''};
+  return {
+    saveTitle: (title || 'Saved Game').normalize('NFKD').replace(/[^ -~]/g, '').slice(0, 65),
+    saveTitleRussian: folder ? bonusFolderTitle(folder, true) + '\n' + bonusTitle(file, true) : '',
+    saveTime,
+    saveMission: mission ? save.id : '',
+  };
 }
 
 export function saveIdentity(profileId, sourceHash) {

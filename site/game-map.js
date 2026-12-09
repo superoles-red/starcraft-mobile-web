@@ -1,4 +1,4 @@
-import { bonusFolderTitle, bonusTitle } from './bonus-campaigns.js';
+import { bonusDescription, bonusFolderTitle, bonusTitle } from './bonus-campaigns.js';
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -208,9 +208,9 @@ export function createRandomMap(layer, place, cleanText) {
         list.children[row]?.setAttribute('aria-current', 'true');
         selected = row;
       }
-      write(mapTitle, bonus ? (file ? bonusTitle(file) : '') : cleanText(name));
+      write(mapTitle, bonus ? (file ? bonusTitle(file, russian) : '') : cleanText(name));
       write(facts, bonus ? '' : cleanText(attributes));
-      write(description, bonus && !file ? '' : cleanText(summary));
+      write(description, bonus ? (file ? bonusDescription(file, cleanText(summary), russian) : '') : cleanText(summary));
       start.hidden = root;
       start.disabled = !canStart || (bonus && !window.Module.kpLauncher.bonusOpen(bonusDir, file));
       shuffle.hidden = bonus;
@@ -219,7 +219,7 @@ export function createRandomMap(layer, place, cleanText) {
     },
     map(name, index, kind, file) {
       const bonus = bonusDir !== null;
-      const title = bonus ? (kind ? bonusFolderTitle(file, russian) : bonusTitle(file)) :
+      const title = bonus ? (kind ? bonusFolderTitle(file, russian) : bonusTitle(file, russian)) :
         cleanText(name).replace(/\.(?:scm|scx)$/i, '');
       const entry = button(title, 'game-map-choice');
       if (kind) entry.classList.add('game-map-folder');

@@ -10,6 +10,7 @@ const labelStyles = [
   'hud metadata', 'hud metadata healthy', 'hud metadata warning', 'hud metadata damaged', 'hud menu', 'hud detail',
 ];
 const plainText = text => text.replace(/[\x01-\x08\x0b-\x1f]/g, '').trim();
+const buttonLabelStyles = new Set([0, 1, 2, 10, 11]);
 const resourceNames = ['Minerals', 'Vespene gas', 'Vespene gas', 'Vespene gas', 'Control', 'Supply', 'Psi',
   'Energy', 'Energy', 'Energy'];
 
@@ -65,6 +66,19 @@ export function createGameMenu(canvas) {
   let russian = false;
   const scrollPositions = new Map();
   const resources = new Map();
+  const buttonWidths = new Map();
+  const measure = document.createElement('canvas').getContext('2d');
+  const measureFont = '650 100px "Exo 2", system-ui, sans-serif';
+
+  function fitLabel(text, width, size) {
+    let unitWidth = buttonWidths.get(text);
+    if (unitWidth === undefined) {
+      measure.font = measureFont;
+      unitWidth = measure.measureText(text).width / 100;
+      if (document.fonts.check(measureFont)) buttonWidths.set(text, unitWidth);
+    }
+    return Math.max(1, Math.min(size, Math.floor((width - 10) / Math.max(unitWidth, 1))));
+  }
 
   function showCosts(row, data) {
     row.replaceChildren();
@@ -210,6 +224,8 @@ export function createGameMenu(canvas) {
       text = plainText(text);
       const body = style >= 3 && style < 6;
       const kind = labelStyles[style];
+      const buttonLabel = buttonLabelStyles.has(style);
+      if (buttonLabel) text = text.replace(/\s+/g, ' ');
       const shieldAndHealth = kind.startsWith('hud metadata') && /^\d+\/\d+ \d+\/\d+$/.test(text);
       if (shieldAndHealth) text = text.replace(' ', '\u2009·\u2009');
       if (kind === 'hud log') text = text.split('\n').map(line => line.trim()).filter(Boolean).join('\n');
@@ -220,6 +236,7 @@ export function createGameMenu(canvas) {
       }
       if (node.textContent !== text) node.textContent = text;
       if (node.dataset.kind !== kind) node.dataset.kind = kind;
+      node.toggleAttribute('data-button', buttonLabel);
       node.hidden = false;
       place(node, x, y, w, h);
       if (kind === 'back-arrow') return;
@@ -245,8 +262,8 @@ export function createGameMenu(canvas) {
         size = Math.max(10, Math.min(14, Math.floor(cssHeight), Math.floor(panelWidth / (text.length * 0.51))));
       } else if (kind === 'hud menu') {
         size = Math.max(12, Math.min(17, Math.round(cssHeight * 0.54)));
-      } else if (kind === 'button single-line') {
-        size = Math.min(size, Math.floor((panelWidth - 8) / (text.length * 0.63)));
+      } else if (buttonLabel) {
+        size = fitLabel(text, panelWidth, size);
       } else if (kind === 'pause-close') {
         size = Math.round(cssHeight * 0.68);
       }
