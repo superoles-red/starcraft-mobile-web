@@ -34,6 +34,23 @@ async function downloadShell() {
   await shell.addAll([...shellUrls.keys()].map(shellRequest));
 }
 
+async function repairShell() {
+  const shell = await caches.open(shellName);
+  const damaged = [];
+  for (const [url, path] of shellUrls) {
+    const response = await shell.match(url);
+    if (response?.ok) {
+      const digest = await crypto.subtle.digest('SHA-256', await response.arrayBuffer());
+      const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      if (hash === self.SC_SHELL_HASHES[path]) continue;
+    }
+    damaged.push(shellRequest(url));
+  }
+  if (!damaged.length) return 'current';
+  await shell.addAll(damaged);
+  return 'repaired';
+}
+
 function parseCatalog(json) {
   const archives = new Map();
   for (const {name, path, size, parts} of [...json.archives, ...(json.maps || [])]) {
@@ -189,9 +206,9 @@ self.addEventListener('message', event => {
     event.ports[0]?.postMessage('ready');
   } else if (release && event.source?.url?.startsWith(scope) && event.ports[0]) {
     if (event.data?.type === 'apply-update') event.waitUntil(applyUpdate(event.source, event.ports[0]));
-    if (event.data?.type === 'refresh-shell') {
+    if (event.data?.type === 'repair-shell') {
       const port = event.ports[0];
-      event.waitUntil(downloadShell().then(() => port.postMessage('accepted'), () => port.postMessage('failed')));
+      event.waitUntil(repairShell().then(result => port.postMessage(result), () => port.postMessage('failed')));
     }
   }
 });

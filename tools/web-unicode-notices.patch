@@ -1,0 +1,13 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index 062b760..966ca67 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -204,7 +204,7 @@ EM_JS(int, launcher_take_notice, (char *out, int size), {
+ 	const notice = config.gameFilesNotice;
+ 	if (!notice) return 0;
+ 	delete config.gameFilesNotice;
+-	stringToUTF8(String(notice.message || "").replace(/[^ -~]/g, " "), out, size);
++	stringToUTF8(String(notice.message || ""), out, size);
+ 	return notice.confirm ? 2 : 1;
+ })
+ 

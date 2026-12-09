@@ -1,4 +1,5 @@
 import { bonusDescription, bonusFolderTitle, bonusTitle } from './bonus-campaigns.js';
+import { russianMap, russianMapFacts, russianMapTerm } from './random-maps.js';
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -208,9 +209,11 @@ export function createRandomMap(layer, place, cleanText) {
         list.children[row]?.setAttribute('aria-current', 'true');
         selected = row;
       }
-      write(mapTitle, bonus ? (file ? bonusTitle(file, russian) : '') : cleanText(name));
-      write(facts, bonus ? '' : cleanText(attributes));
-      write(description, bonus ? (file ? bonusDescription(file, cleanText(summary), russian) : '') : cleanText(summary));
+      const translated = russian && !bonus ? russianMap(file) : undefined;
+      write(mapTitle, bonus ? (file ? bonusTitle(file, russian) : '') : translated?.[0] ?? cleanText(name));
+      write(facts, bonus ? '' : russian ? russianMapFacts(cleanText(attributes)) : cleanText(attributes));
+      write(description, bonus ? (file ? bonusDescription(file, cleanText(summary), russian) : '') :
+        translated?.[1] ?? cleanText(summary));
       start.hidden = root;
       start.disabled = !canStart || (bonus && !window.Module.kpLauncher.bonusOpen(bonusDir, file));
       shuffle.hidden = bonus;
@@ -220,7 +223,7 @@ export function createRandomMap(layer, place, cleanText) {
     map(name, index, kind, file) {
       const bonus = bonusDir !== null;
       const title = bonus ? (kind ? bonusFolderTitle(file, russian) : bonusTitle(file, russian)) :
-        cleanText(name).replace(/\.(?:scm|scx)$/i, '');
+        (russian && !kind ? russianMap(file)?.[0] : undefined) ?? cleanText(name).replace(/\.(?:scm|scx)$/i, '');
       const entry = button(title, 'game-map-choice');
       if (kind) entry.classList.add('game-map-folder');
       entry.hidden = kind === 2;
@@ -282,7 +285,7 @@ export function createRandomMap(layer, place, cleanText) {
         write(text, label);
         trigger.setAttribute('aria-label', label);
       }
-      const names = options.map(cleanText);
+      const names = options.map(option => russian ? russianMapTerm(cleanText(option)) : cleanText(option));
       const changed = value !== field.value || names.length !== field.options?.length ||
         names.some((option, i) => option !== field.options[i]);
       field.value = value;

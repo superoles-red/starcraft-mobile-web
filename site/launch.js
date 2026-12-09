@@ -311,6 +311,7 @@ async function launch(mission = '') {
 
   let activeGame = null;
   let atMenu = false;
+  let russian = false;
   const filesNotice = sessionStorage.getItem('starcraft-mobile.game-files-notice');
   sessionStorage.removeItem('starcraft-mobile.game-files-notice');
   const config = {
@@ -356,7 +357,10 @@ async function launch(mission = '') {
       if (type === 'menu') {
         atMenu = true;
         activeGame = null;
-        if (extra) config.menuUI.setLanguage(extra);
+        if (extra) {
+          russian = extra === 'ruRU';
+          config.menuUI.setLanguage(extra);
+        }
       }
       if (type === 'briefing' || type === 'playing' || type === 'loaded') atMenu = false;
       if (type === 'playing' || type === 'loaded') activeGame = currentChoice(name, maps);
@@ -438,10 +442,9 @@ async function launch(mission = '') {
     getProgress: () => progress,
     ready: () => atMenu,
     update: async () => {
-      if (!navigator.onLine) return 'Update unavailable.';
       if (!registration) await enableWorker();
       await config._commit;
-      return applyGameUpdate(registration, restartForUpdate, {force: true});
+      return applyGameUpdate(registration, restartForUpdate, {manual: true, russian});
     },
     replaceZip: () => reload({openFiles: true}),
     reload,

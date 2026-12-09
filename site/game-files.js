@@ -1,4 +1,5 @@
 import { bonusFolderTitle, bonusTitle, isBonusKey } from './bonus-campaigns.js';
+import { russianMap } from './random-maps.js';
 
 const prefs = '/prefs';
 const savePath = prefs + '/launcher.kpsave';
@@ -99,7 +100,8 @@ export function saveDetails(fs, progress) {
   }).format(new Date(timestamp)).replace(',', '') : '';
   return {
     saveTitle: (title || 'Saved Game').normalize('NFKD').replace(/[^ -~]/g, '').slice(0, 65),
-    saveTitleRussian: folder ? bonusFolderTitle(folder, true) + '\n' + bonusTitle(file, true) : '',
+    saveTitleRussian: folder ? bonusFolderTitle(folder, true) + '\n' + bonusTitle(file, true) :
+      russianMap(save.filename || save.mapName || '')?.[0] || '',
     saveTime,
     saveMission: mission ? save.id : '',
   };
@@ -438,18 +440,18 @@ function observe(worker, condition, timeout) {
   });
 }
 
-function workerAccepted(worker, type, timeout) {
+function workerReply(worker, type, timeout) {
   return new Promise(resolve => {
     const channel = new MessageChannel();
-    const timer = setTimeout(() => finish(false), timeout);
-    function finish(accepted) {
+    const timer = setTimeout(() => finish('failed'), timeout);
+    function finish(result) {
       clearTimeout(timer);
       channel.port1.close();
-      resolve(accepted);
+      resolve(result);
     }
-    channel.port1.onmessage = event => finish(event.data === 'accepted');
+    channel.port1.onmessage = event => finish(event.data);
     try { worker.postMessage({type}, [channel.port2]); }
-    catch { finish(false); }
+    catch { finish('failed'); }
   });
 }
 
@@ -465,30 +467,44 @@ async function checkForRelease(registration, timeout) {
   }
 }
 
-export async function applyGameUpdate(registration, reload, {force = false} = {}) {
+export async function applyGameUpdate(registration, reload, {manual = false, russian = false} = {}) {
+  const message = (english, translated) => russian ? translated : english;
   const service = navigator.serviceWorker;
-  if (!navigator.onLine || !registration?.active || !service?.controller) return 'Update unavailable.';
+  if (!navigator.onLine || !registration?.active || !service?.controller) {
+    return message('Update unavailable.', 'Обновление недоступно.');
+  }
   const current = service.controller;
-  const checked = await checkForRelease(registration, force ? 20000 : 8000);
+  const checked = await checkForRelease(registration, manual ? 20000 : 8000);
   if (service.controller !== current) {
     reload();
     return;
   }
   const next = registration.installing || registration.waiting;
   if (!next) {
-    if (!checked) return 'Could not check for updates.';
-    if (!force) return 'You have the latest version.';
-    if (!await workerAccepted(current, 'refresh-shell', 35000)) return 'The game files could not be refreshed.';
-    reload();
-    return;
+    if (!checked) return message('Could not check for updates.', 'Не удалось проверить обновления.');
+    if (manual) {
+      const result = await workerReply(current, 'repair-shell', 35000);
+      if (result === 'repaired' || service.controller !== current) {
+        reload();
+        return;
+      }
+      if (result !== 'current') {
+        return message('Could not verify the installed game files.', 'Не удалось проверить файлы приложения.');
+      }
+    }
+    return message('You have the latest version.', 'У вас последняя версия игры.');
   }
   if (!await observe(next, () => ['installed', 'activating', 'activated'].includes(next.state), 35000)) {
-    return 'The update could not be downloaded.';
+    return message('The update could not be downloaded.', 'Не удалось загрузить обновление.');
   }
   if (service.controller === current && next.state === 'installed' &&
-      !await workerAccepted(next, 'apply-update', 6000)) {
-    if (service.controller === current) return 'The update is ready. Close other game windows.';
+      await workerReply(next, 'apply-update', 6000) !== 'accepted') {
+    if (service.controller === current) {
+      return message('The update is ready. Close other game windows.', 'Обновление готово. Закройте другие окна игры.');
+    }
   }
-  if (!await observe(next, () => service.controller === next, 15000)) return 'The update could not be applied.';
+  if (!await observe(next, () => service.controller === next, 15000)) {
+    return message('The update could not be applied.', 'Не удалось установить обновление.');
+  }
   reload();
 }
