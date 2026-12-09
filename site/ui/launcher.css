@@ -463,19 +463,36 @@ body:has(#canvas:not([hidden])) {
 .game-menu-label[data-kind="hud notice"] { color: #ffd6a2; }
 
 .game-menu-label[data-kind="hud tooltip"] {
-  display: grid;
-  align-content: safe end;
-  justify-items: center;
+  display: block;
   font-size: clamp(13px, 3.55vmin, 17px);
   line-height: 1.22;
-  white-space: pre-line;
   text-align: center;
+  white-space: pre-line;
   overflow-wrap: anywhere;
+  overflow: auto;
   color: #e5eef3;
-  background: linear-gradient(transparent, #0a131ded 38%);
-  padding: 4px 8px 5px;
-  border-bottom: 1px solid #657e8c;
+  background: #0a131df0;
+  padding: 7px 9px;
+  border: 1px solid #657e8c;
+  border-radius: 2px;
 }
+.game-resource-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 3px 12px;
+  margin-top: 5px;
+}
+.game-resource-list[hidden] { display: none; }
+.game-resource-amount {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.game-resource-icon { width: 1.15em; height: 1.15em; object-fit: contain; }
 
 .game-purchase {
   box-sizing: border-box;

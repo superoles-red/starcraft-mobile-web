@@ -19,6 +19,7 @@ const filePattern = /^(?:koprulu-[a-z0-9-]+\.mpq|starcraft-ui(?:\.kpd|-eurostile
 const shaPattern = /^[a-f0-9]{64}$/;
 const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(self.location.hostname);
 let catalogPromise;
+const legacyWindows = new Set();
 
 function shellRequest(url) {
   const path = shellUrls.get(url);
@@ -26,6 +27,11 @@ function shellRequest(url) {
   if (!shaPattern.test(hash || '')) throw new Error('Нет контрольной суммы файла оболочки ' + path);
   const binary = hash.match(/../g).map(pair => String.fromCharCode(parseInt(pair, 16))).join('');
   return new Request(url, {cache: 'reload', integrity: 'sha256-' + btoa(binary)});
+}
+
+async function downloadShell() {
+  const shell = await caches.open(shellName);
+  await shell.addAll([...shellUrls.keys()].map(shellRequest));
 }
 
 function parseCatalog(json) {
@@ -91,32 +97,37 @@ self.addEventListener('install', event => {
   if (!release) return;
   event.waitUntil((async () => {
     const older = (await caches.keys()).some(name => name.startsWith(shellPrefix) && name !== shellName);
-    const shell = await caches.open(shellName);
     try {
-      await shell.addAll([...shellUrls.keys()].map(shellRequest));
-      // A legacy local-file worker predates release caches and cannot coordinate an installer.
-      if (!older) await self.skipWaiting();
+      await downloadShell();
     } catch (error) {
       // A failed first migration must not look like a previous installed release on retry.
       await caches.delete(shellName);
       throw error;
     }
+    if (older) await updateLegacyWindows();
+    else await self.skipWaiting();
   })());
 });
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     if (release) {
-      // The browser has naturally retired the previous release after its last controlled tab closed.
       const retired = (await caches.keys()).filter(name => name.startsWith(shellPrefix) && name !== shellName);
       await migrate(retired);
       for (const name of retired) await caches.delete(name);
     }
     await self.clients.claim();
+    for (const id of legacyWindows) {
+      const client = await self.clients.get(id);
+      if (client?.url.startsWith(scope) && await updateReadiness(client) === true) {
+        // A legacy launcher needs a navigation to load the new shell after the controller changes.
+        client.navigate(client.url).catch(() => {});
+      }
+    }
   })());
 });
 
-function readyToUpdate(client) {
+function updateReadiness(client) {
   return new Promise(resolve => {
     const channel = new MessageChannel();
     const timer = setTimeout(() => finish(false), 1800);
@@ -125,30 +136,63 @@ function readyToUpdate(client) {
       channel.port1.close();
       resolve(ready);
     }
-    channel.port1.onmessage = event => finish(event.data === true);
+    channel.port1.onmessage = event => finish(event.data);
     try { client.postMessage({type: 'can-apply-update'}, [channel.port2]); }
     catch { finish(false); }
   });
 }
 
-async function applyUpdate(client, port) {
+async function gameWindows() {
   const windows = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
-  const otherWindows = windows.filter(other => other.id !== client.id && other.url.startsWith(scope));
-  if ((await Promise.all(otherWindows.map(readyToUpdate))).every(Boolean)) {
-    port.postMessage('accepted');
-    await self.skipWaiting();
-  } else {
+  return windows.filter(client => client.url.startsWith(scope));
+}
+
+// Previous launchers only answer with a boolean and start the engine before installing an update.
+// Give them time to enter the main menu, where they can safely switch themselves over.
+async function updateLegacyWindows() {
+  const deadline = Date.now() + 20000;
+  let ready = [];
+  do {
+    const windows = await gameWindows();
+    if (!windows.length) return;
+    const states = await Promise.all(windows.map(updateReadiness));
+    if (states.some(state => state?.automatic)) return;
+    const confirmed = states.every(state => state === true) ? windows.map(client => client.id) : [];
+    // The legacy document can be replaced while the browser is starting the update check.
+    if (confirmed.length && confirmed.length === ready.length && confirmed.every(id => ready.includes(id))) {
+      for (const id of confirmed) legacyWindows.add(id);
+      await self.skipWaiting();
+      return;
+    }
+    ready = confirmed;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  } while (Date.now() < deadline);
+}
+
+async function applyUpdate(client, port) {
+  const otherWindows = (await gameWindows()).filter(other => other.id !== client.id);
+  const states = await Promise.all(otherWindows.map(updateReadiness));
+  if (!states.every(state => state === true || state?.ready === true)) {
     port.postMessage('deferred');
+    return;
   }
+  for (const [index, other] of otherWindows.entries()) {
+    if (states[index] === true) legacyWindows.add(other.id);
+  }
+  port.postMessage('accepted');
+  await self.skipWaiting();
 }
 
 self.addEventListener('message', event => {
   if (event.data?.type === 'library-changed') {
     catalogPromise = null;
     event.ports[0]?.postMessage('ready');
-  } else if (release && event.data?.type === 'apply-update' &&
-    event.source?.url?.startsWith(scope) && event.ports[0]) {
-    event.waitUntil(applyUpdate(event.source, event.ports[0]));
+  } else if (release && event.source?.url?.startsWith(scope) && event.ports[0]) {
+    if (event.data?.type === 'apply-update') event.waitUntil(applyUpdate(event.source, event.ports[0]));
+    if (event.data?.type === 'refresh-shell') {
+      const port = event.ports[0];
+      event.waitUntil(downloadShell().then(() => port.postMessage('accepted'), () => port.postMessage('failed')));
+    }
   }
 });
 

@@ -1,3 +1,15 @@
+diff --git a/native/kp_app/sdl/kp_app.h b/native/kp_app/sdl/kp_app.h
+index 41c630c..0fdbc85 100644
+--- a/native/kp_app/sdl/kp_app.h
++++ b/native/kp_app/sdl/kp_app.h
+@@ -157,6 +157,7 @@ typedef struct {
+ 	KpHdUi index;           /* the layout's, or over head */
+ 	KpHdUiScr scr;          /* the install's layout (scr.head NULL: the repack's) */
+ 	uint8_t *head;          /* the repack's ui.kpd head */
++	size_t preloaded_size;  /* the launcher's local prefix, including early sprite frames */
+ 	KpHdSource source;      /* where the repack's ui.kpd lies */
+ 	KpResReader *reader;    /* the install's files, the repack's open group: read here, on the main thread */
+ 	KpHdUiAtlas atlas;
 diff --git a/native/kp_app/sdl/kp_app_flow.c b/native/kp_app/sdl/kp_app_flow.c
 index 4393a3e..2141754 100644
 --- a/native/kp_app/sdl/kp_app_flow.c
@@ -14,10 +26,10 @@ index 4393a3e..2141754 100644
  	return kp_world_build(a, err, err_size);
  }
 diff --git a/native/kp_app/sdl/kp_app_hd_ui.c b/native/kp_app/sdl/kp_app_hd_ui.c
-index c103327..6467587 100644
+index c103327..0be0a56 100644
 --- a/native/kp_app/sdl/kp_app_hd_ui.c
 +++ b/native/kp_app/sdl/kp_app_hd_ui.c
-@@ -91,12 +91,36 @@ static int open_install(KpApp *a, int variant)
+@@ -91,12 +91,37 @@ static int open_install(KpApp *a, int variant)
  	return 0;
  }
  
@@ -29,12 +41,13 @@ index c103327..6467587 100644
 +	KpAppHdUi *u = &a->hd_ui;
 +	KpError e;
 +	size_t n, total;
-+	u->head = kp_app_read_head(a, PHONE_UI_PATH, 512 * 1024, &n, &total);
++	u->head = kp_app_read_head(a, PHONE_UI_PATH, 3 * 1024 * 1024, &n, &total);
 +	if (!u->head) return -1;
 +	if (kp_hd_ui_open(&u->index, u->head, n, total, PHONE_UI_PATH, &e) != 0) {
 +		SDL_Log("hd ui: %s", e.msg);
 +		return -1;
 +	}
++	u->preloaded_size = n;
 +	snprintf(u->source.url, sizeof u->source.url, "%s%s", KP_APP_WEB_DATA, PHONE_UI_PATH);
 +	return 0;
 +}
@@ -54,7 +67,7 @@ index c103327..6467587 100644
  	if ((install ? open_install(a, v) : open_repack(a, v)) != 0) return -1;
  	if (kp_hd_ui_atlas_init(&u->atlas, u->index.scale == 4 ? UI_ATLAS_SIZE_HD : UI_ATLAS_SIZE_HD2, UI_ATLAS_LAYERS,
  			u->index.frame_count + KP_APP_HD_CLIPS) != 0 /* the frames, then a place for each clip */
-@@ -117,9 +141,12 @@ void kp_hd_ui_mode(KpApp *a, KpCanvas *c)
+@@ -117,9 +142,12 @@ void kp_hd_ui_mode(KpApp *a, KpCanvas *c)
  {
  	KpAppHdUi *u = &a->hd_ui;
  	const char *want = NULL, *v;
@@ -70,17 +83,32 @@ index c103327..6467587 100644
  		if (!kp_app_hd_variant_available(a, v)) continue;
  		if ((u->open && strcmp(v, u->variant) == 0) || !u->failed[variant_index(v)]) {
  			want = v;
-@@ -135,7 +162,8 @@ void kp_hd_ui_mode(KpApp *a, KpCanvas *c)
+@@ -135,7 +163,8 @@ void kp_hd_ui_mode(KpApp *a, KpCanvas *c)
  	} else if (!want && u->open) {
  		kp_hd_ui_free(a);
  	}
 -	on = u->open;
 +	on = u->open && (!mobile_overlay || (a->flow.playing && a->flow.ui &&
-+		a->flow.ui->menu_depth == 0 && !kp_flow_glue_active(&a->flow)));
++		!kp_flow_glue_active(&a->flow)));
  	if (a->flow.ui && a->flow.ui->hd != on) { /* the interface's image log; the cursor's frame drawn again into it */
  		kp_ui_set_hd(a->flow.ui, on);
  		a->cursor.key = -1;
-@@ -281,12 +309,27 @@ static int resolve(const KpAppHdUi *u, const KpUiCanvasItem *it, int32_t *frame,
+@@ -209,6 +238,14 @@ static int frame_texels(KpAppHdUi *u, int32_t frame, const KpHdUiFrame *f, uint8
+ 	uint8_t *data;
+ 	*rgba = NULL;
+ 	if (u->failed_frames[frame]) return -1;
++	/* The launcher loads the command, resource and dialog sprites before starting WASM. */
++	if (f->offset <= u->preloaded_size && f->size <= u->preloaded_size - f->offset) {
++		data = (uint8_t *)malloc(f->size ? f->size : 1);
++		if (data) {
++			memcpy(data, u->head + f->offset, f->size);
++			if ((*rgba = decode_frame(f, data)) != NULL) return 1;
++		}
++	}
+ 	if (!u->source.url[0]) {
+ 		if ((*rgba = frame_read(u, frame, f)) != NULL) return 1;
+ 		SDL_Log("hd ui: frame %d could not be read", (int)frame);
+@@ -281,12 +318,27 @@ static int resolve(const KpAppHdUi *u, const KpUiCanvasItem *it, int32_t *frame,
  	kp_hd_ui_frame(&u->index, *frame, &f);
  	s = (float)u->index.scale;
  	kp_hd_ui_frame_place(u->index.scale, &f, it->x, it->y, rect);
@@ -109,7 +137,7 @@ index c103327..6467587 100644
  	return src[2] <= (float)f.w;
  }
  
-@@ -297,6 +340,9 @@ static KpFetch *clip_fetch(KpApp *a, const char *path, size_t len)
+@@ -297,6 +349,9 @@ static KpFetch *clip_fetch(KpApp *a, const char *path, size_t len)
  {
  	char name[KP_HD_UI_SCR_NAME], err[256];
  	int casc = kp_res_install(a->res) == KP_RES_SOURCE_CASC, v;
@@ -119,7 +147,7 @@ index c103327..6467587 100644
  	for (v = 0; v < KP_HD_SCR_VARIANTS; v++) {
  		KpFetch *f;
  		uint8_t *b;
-@@ -457,6 +503,12 @@ void kp_hd_ui_draw(KpApp *a, KpCanvas *c)
+@@ -457,6 +512,12 @@ void kp_hd_ui_draw(KpApp *a, KpCanvas *c)
  			free(rgba);
  		}
  		u->states[k] = KP_HD_UI_ITEM_DRAWN;
@@ -132,7 +160,7 @@ index c103327..6467587 100644
  		o[0] = rect[0];
  		o[1] = rect[1];
  		o[2] = rect[2];
-@@ -467,12 +519,19 @@ void kp_hd_ui_draw(KpApp *a, KpCanvas *c)
+@@ -467,12 +528,19 @@ void kp_hd_ui_draw(KpApp *a, KpCanvas *c)
  		o[7] = (float)p->y + src[3];
  		o[8] = replaces ? -1.0f - (float)p->layer : (float)p->layer;
  		o[12] = (float)it->under;
@@ -153,20 +181,21 @@ index c103327..6467587 100644
  		if (layered) { /* a wireframe: its parts' palette colours, three to a float (the outline: its brightest shade) */
  			const uint8_t *pal = kp_gfx_palette_rgba(a->gfx);
 diff --git a/native/kp_app/sdl/kp_app_input.c b/native/kp_app/sdl/kp_app_input.c
-index a0e3efd..07d9703 100644
+index a0e3efd..fe937ba 100644
 --- a/native/kp_app/sdl/kp_app_input.c
 +++ b/native/kp_app/sdl/kp_app_input.c
-@@ -19,6 +19,9 @@ EM_JS(int, take_random_action, (void), {
+@@ -19,6 +19,10 @@ EM_JS(int, take_random_action, (void), {
  EM_JS(int, mobile_build_buttons, (int active, int valid, double left, double right, double bottom), {
  	return Module.kpLauncher?.menuUI?.placement(active, valid, left, right, bottom) || 0;
  })
-+EM_JS(int, mobile_purchase_window, (const uint8_t *text, int minerals, int gas), {
-+	return Module.kpLauncher?.menuUI?.purchase(text ? UTF8ToString(text) : "", minerals, gas) || 0;
++EM_JS(int, mobile_purchase_window, (const uint8_t *text, const uint32_t *costs, int count, int cancel), {
++	const data = HEAPU32.subarray(costs / 4, costs / 4 + count * 2);
++	return Module.kpLauncher?.menuUI?.purchase(text ? UTF8ToString(text) : "", data, !!cancel) || 0;
 +})
  #endif
  
  #include <math.h>
-@@ -372,7 +375,7 @@ static void mobile_placement(KpApp *a)
+@@ -372,7 +376,7 @@ static void mobile_placement(KpApp *a)
  {
  	KpFlow *f = &a->flow;
  	KpUi *ui = f->ui;
@@ -175,7 +204,7 @@ index a0e3efd..07d9703 100644
  	int action, valid = 0;
  	double left = 0, right = 0, bottom = 0;
  	if (active) {
-@@ -439,6 +442,9 @@ static void input_mode(KpApp *a, int touch)
+@@ -439,6 +443,9 @@ static void input_mode(KpApp *a, int touch)
  	if (a->touch_mode == touch) return;
  	a->touch_mode = touch;
  	a->touch_aim = 0;
@@ -185,22 +214,23 @@ index a0e3efd..07d9703 100644
  	if (touch && a->flow.ui && console_on(a)) kp_ui_cursor_set(a->flow.ui, 0);
  	if (!touch) {
  		kp_touch_cancel(&a->touch);
-@@ -511,6 +517,13 @@ void kp_input_frame(KpApp *a)
+@@ -511,6 +518,14 @@ void kp_input_frame(KpApp *a)
  		}
  		if (!mobile_map(a) && (a->touch.map_pending || a->touch.box_armed || a->touch.velocity_x != 0 || a->touch.velocity_y != 0))
  			kp_touch_cancel(&a->touch);
 +		KpUi *ui = a->flow.ui;
 +		if (ui && ui->card.confirm_pending) {
-+			int choice = mobile_purchase_window(ui->card.purchase_label, ui->card.purchase_minerals, ui->card.purchase_gas);
++			int choice = mobile_purchase_window(ui->card.purchase_label, &ui->card.purchase_costs[0][0],
++				ui->card.purchase_count, ui->card.confirm_pending != KP_UI_CONFIRM_PURCHASE);
 +			if (choice) kp_ui_card_confirm(ui, choice > 0);
 +		} else {
-+			mobile_purchase_window(NULL, 0, 0);
++			mobile_purchase_window(NULL, NULL, 0, 0);
 +		}
  		mobile_placement(a);
  	}
  #endif
 diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
-index a373646..74f49fa 100644
+index a373646..a074e3b 100644
 --- a/native/kp_core/src/ui/kp_ui.h
 +++ b/native/kp_core/src/ui/kp_ui.h
 @@ -356,6 +356,8 @@ typedef struct {
@@ -212,27 +242,41 @@ index a373646..74f49fa 100644
  	uint8_t enabled, visible;        /* layer 1's enabled byte 0x6d0ba4; 0x5c999c */
  	uint8_t changed;                 /* drawn or hidden since the caller last looked */
  	int16_t x, y, w, h;              /* layer 1: 0x6d0ba6.. (640, 400 while hidden) */
-@@ -739,6 +741,10 @@ typedef struct {
+@@ -730,6 +732,8 @@ typedef struct {
+ #define KP_UI_BUTTON_SETS 250
+ #define KP_UI_SET_NONE 228
+ #define KP_UI_REWRITTEN 256
++#define KP_UI_TOOLTIP_RESOURCES 8
++enum { KP_UI_CONFIRM_PURCHASE = 1, KP_UI_CONFIRM_CANCEL_CARD, KP_UI_CONFIRM_CANCEL_STATUS };
+ typedef struct {
+ 	int32_t dialog;                  /* 0x6aaae8: rez\statbtn<race>.bin */
+ 	uint16_t set, forced, merged;    /* 0x6aaaf0, 0x6aaaf8, 0x6aaaf4 (228 none) */
+@@ -739,6 +743,13 @@ typedef struct {
  	int32_t confirm_control;
  	uint32_t confirm_record;
  	int64_t confirm_selection;
 +	uint8_t confirm_pending, confirm_shift;
 +	uint16_t unavailable_slots;
 +	uint8_t purchase_label[256];
-+	uint16_t purchase_minerals, purchase_gas;
++	uint32_t purchase_costs[KP_UI_TOOLTIP_RESOURCES][2];
++	int purchase_count;
++	int64_t cancel_unit, cancel_queue;
++	uint16_t cancel_frame, cancel_id, cancel_mode;
  	uint16_t costs[8], level;        /* 0x6aab04.., the tooltip's cost line; its upgrade level */
  	const KpUiFile *buttons, *icons; /* unit\cmdbtns\<race>cmdbtns.grp, cmdicons.grp */
  	uint8_t slices[96];              /* 0x6aaa88: unit\cmdbtns\ticon.pcx, six remaps of 16 */
-@@ -2594,6 +2600,8 @@ void kp_ui_card_tooltip(KpUi *ui, int32_t c);
+@@ -2594,6 +2605,10 @@ void kp_ui_card_tooltip(KpUi *ui, int32_t c);
  int kp_ui_card_is_cancel(const KpUi *ui, const KpUiControl *c);
  void kp_ui_card_hide_tooltip(KpUi *ui);
  void kp_ui_card_unarm(KpUi *ui);
 +void kp_ui_card_confirm(KpUi *ui, int accept);
++void kp_ui_status_confirm_cancel(KpUi *ui);
++int kp_ui_card_tooltip_resources(KpUi *ui, uint32_t result[KP_UI_TOOLTIP_RESOURCES][2]);
 +int kp_ui_card_gray(const KpUi *ui, const KpUiControl *c);
  void kp_ui_button_action(KpUi *ui, uint32_t address, uint16_t value, uint8_t shift);
  void kp_ui_begin_targeting(KpUi *ui, uint8_t unit_order, uint8_t ground_order, uint8_t fog_order);
  uint8_t kp_ui_finish_targeting(KpUi *ui, int64_t unit, uint16_t fog_type);
-@@ -2648,7 +2656,14 @@ void kp_ui_minimap_right_click(KpUi *ui, int32_t x, int32_t y);
+@@ -2648,7 +2663,14 @@ void kp_ui_minimap_right_click(KpUi *ui, int32_t x, int32_t y);
  void kp_ui_select_control_font(KpUi *ui, const KpUiControl *c);
  int kp_ui_web_modeless_text(const KpUi *ui, const KpUiControl *c);
  #ifdef __EMSCRIPTEN__
@@ -247,7 +291,7 @@ index a373646..74f49fa 100644
  int kp_ui_web_resource_label(KpUi *ui, const KpUiControl *c, int32_t *icon_width);
  int kp_ui_web_resource_icon(KpUi *ui, const KpUiControl *c, KpUiSurface *icon);
  #endif
-@@ -2802,6 +2817,10 @@ typedef struct {
+@@ -2802,6 +2824,10 @@ typedef struct {
  	uint8_t tint_index[KP_UI_TINTS];
  	uint32_t tint_count[KP_UI_TINTS];
  	uint16_t under;               /* the item its rectangle lies over (an icon's button), drawn under it; 0 none */
@@ -258,7 +302,7 @@ index a373646..74f49fa 100644
  	int tiled;                    /* a tiled image's (KpUiImage): its HD image repeats every w x h from its rectangle */
  	int32_t canvas[4];            /* a GRP frame's whole GRP rectangle on the canvas */
  	uint8_t parts[KP_UI_WIRE_COLOURS]; /* a wireframe's parts' colours (palette indices) */
-@@ -2941,6 +2960,7 @@ void kp_ui_name_list_add(char *list, size_t size, const char *path, size_t path_
+@@ -2941,6 +2967,7 @@ void kp_ui_name_list_add(char *list, size_t size, const char *path, size_t path_
  void kp_ui_canvas_item(KpUiCanvas *c, uint16_t item);
  /* A new item of the frame (its number, 0 when the plane is off or the frame has KP_UI_CANVAS_ITEMS). */
  uint16_t kp_ui_canvas_add_item(KpUiCanvas *c, const KpUiCanvasItem *item);
@@ -266,7 +310,7 @@ index a373646..74f49fa 100644
  void kp_ui_canvas_free(KpUiCanvas *c);
  /* A new frame of interface ui (NULL: none): `next` all transparent, the vector text composed while ui's is on. */
  void kp_ui_canvas_begin(const KpUi *ui, KpUiCanvas *c);
-@@ -2972,6 +2992,7 @@ void kp_ui_canvas_screen(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int
+@@ -2972,6 +2999,7 @@ void kp_ui_canvas_screen(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int
   * maps through kp_ui_canvas_blend_row (256 bytes: the result over each world index); such a texel's index is the
   * blend colour's effects.steady entry (the HD picture mixes its colour). */
  #define KP_UI_CANVAS_BLEND_A 128
@@ -297,10 +341,42 @@ index ea4ca0e..a9d0b3a 100644
  void kp_ui_canvas_scaled_dialog(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int32_t y, int32_t w, int32_t h)
  {
 diff --git a/native/kp_core/src/ui/kp_ui_card.c b/native/kp_core/src/ui/kp_ui_card.c
-index 6acc30d..23dbf60 100644
+index 6acc30d..6d6a641 100644
 --- a/native/kp_core/src/ui/kp_ui_card.c
 +++ b/native/kp_core/src/ui/kp_ui_card.c
-@@ -113,6 +113,43 @@ static int purchase_action(uint32_t action)
+@@ -89,16 +89,28 @@ static const uint8_t *record_of(const KpUi *ui, const KpUiControl *c)
+ 	return c->user ? ui->button_sets + c->user - 1 : NULL;
+ }
+ 
++static const char *cancel_prompt(uint32_t action)
++{
++	switch (action) {
++	case 0x47c3b0: return "Cancel add-on construction?";
++	case 0x47c3c0: return "Cancel research?";
++	case 0x47c3d0: return "Cancel upgrade?";
++	case 0x47c3e0: return "Cancel nuclear missile production?";
++	case 0x47c4c0: return "Cancel construction?";
++	case 0x47c4d0: return "Cancel morph?";
++	case 0x47c770: return "Cancel production?";
++	default: return NULL;
++	}
++}
++
+ int kp_ui_card_is_cancel(const KpUi *ui, const KpUiControl *c)
+ {
+ 	const uint8_t *r = record_of(ui, c);
+ 	if (!r) return 0;
+ 	switch (kp_le_u32(r + 8)) {
+-	case 0x47c3b0: case 0x47c3c0: case 0x47c3d0: case 0x47c3e0: /* add-on, research, upgrade, nuke */
+-	case 0x47c4c0: case 0x47c4d0: case 0x47c770: /* construction, morph, training */
+ 	case 0x4a04b0: case 0x4a04c0: return 1; /* targeting and placement */
+ 	case 0x4a11e0: return kp_le_u16(r + 14) == KP_UI_SET_NONE; /* the build menu's return */
+-	default: return 0;
++	default: return cancel_prompt(kp_le_u32(r + 8)) != NULL;
+ 	}
+ }
+ 
+@@ -113,6 +125,43 @@ static int purchase_action(uint32_t action)
  	}
  }
  
@@ -344,15 +420,21 @@ index 6acc30d..23dbf60 100644
  static int armed_purchase(const KpUi *ui, const KpUiControl *c)
  {
  	const KpUiCard *k = &ui->card;
-@@ -124,6 +161,7 @@ void kp_ui_card_unarm(KpUi *ui)
+@@ -123,10 +172,10 @@ static int armed_purchase(const KpUi *ui, const KpUiControl *c)
+ void kp_ui_card_unarm(KpUi *ui)
  {
  	KpUiCard *k = cc(ui);
- 	if (!k->confirm_record) return;
-+	k->confirm_pending = 0;
- 	k->confirm_record = 0;
- 	if (k->dialog >= 0 && ui->controls[k->confirm_control].parent == k->dialog)
+-	if (!k->confirm_record) return;
+-	k->confirm_record = 0;
+-	if (k->dialog >= 0 && ui->controls[k->confirm_control].parent == k->dialog)
++	if (k->confirm_record && k->dialog >= 0 && ui->controls[k->confirm_control].parent == k->dialog)
  		kp_ui_mark_dirty(ui, k->confirm_control);
-@@ -149,7 +187,7 @@ static void draw_button(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const in
++	k->confirm_pending = 0;
++	k->confirm_record = 0;
+ }
+ 
+ /* --- drawing --- */
+@@ -149,7 +198,7 @@ static void draw_button(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const in
  		crop[3] = fh < h ? fh : h;
  		kp_ui_draw_grp_rle(ui, c->left, c->top, k->buttons->data, k->buttons->size, pressed, crop);
  	}
@@ -361,7 +443,46 @@ index 6acc30d..23dbf60 100644
  	memcpy(ui->remap, k->slices + REMAP_BYTES * slice, REMAP_BYTES);
  	if (k->icons && kp_ui_grp_frame_size(k->icons->data, k->icons->size, c->wuser, &fw, &fh) == 0) {
  		crop[0] = 0;
-@@ -421,15 +459,21 @@ static void show_text(KpUi *ui, const uint8_t *text)
+@@ -359,16 +408,36 @@ void kp_ui_card_hide_tooltip(KpUi *ui)
+ 	cc(ui)->level = 0;
+ }
+ 
++static int resource_frame(KpUi *ui, int slot)
++{
++	static const uint8_t icons[COST_SLOTS] = { 0, COST_GAS, 9, 8, 7, 6, 5, 4 };
++	return icons[slot] == COST_GAS ? kp_ui_local_race(ui) + 1 : icons[slot];
++}
++
++/* Pass the original tooltip's icon frames and costs to the responsive renderer. */
++int kp_ui_card_tooltip_resources(KpUi *ui, uint32_t result[KP_UI_TOOLTIP_RESOURCES][2])
++{
++	const uint16_t *costs = cc(ui)->costs;
++	int count = 0;
++	if (!ui->tooltip.command) return 0;
++	for (int i = 0; i < COST_SLOTS; i++) {
++		if (!costs[i]) continue;
++		result[count][0] = (uint32_t)resource_frame(ui, i);
++		result[count][1] = costs[i];
++		count++;
++	}
++	return count;
++}
++
+ /* DrawTooltipCostLine 0x4a0dc0: per nonzero cost its icons.grp icon and its number under the text. */
+ static void cost_line(KpUi *ui, int16_t r[4])
+ {
+-	static const uint8_t ICONS[COST_SLOTS] = { 0, COST_GAS, 9, 8, 7, 6, 5, 4 }; /* 0x50d630 */
+ 	const KpUiFile *f = kp_ui_file(ui->grps, ui->grp_count, "game\\icons.grp");
+ 	int32_t x = COST_X, w = 0, h = 0;
+ 	int i, drawn = 0;
+ 	for (i = 0; i < COST_SLOTS; i++) {
+ 		uint16_t v = cc(ui)->costs[i];
+-		int frame = ICONS[i] == COST_GAS ? kp_ui_local_race(ui) + 1 : ICONS[i];
++		int frame = resource_frame(ui, i);
+ 		const uint8_t *pixels = NULL;
+ 		char text[16];
+ 		if (v == 0) continue;
+@@ -421,15 +490,8 @@ static void show_text(KpUi *ui, const uint8_t *text)
  	}
  	if (d->active < 0) return;
  	b = &ui->controls[d->active];
@@ -369,27 +490,16 @@ index 6acc30d..23dbf60 100644
 -		if (text != (const uint8_t *)plain) {
 -			snprintf((char *)plain, sizeof plain, "%s", (const char *)text);
 -			text = plain;
-+	if (ui->single_slot) {
-+		int64_t minerals, gas;
-+		const uint8_t *record = record_of(ui, b);
-+		const char *problem = record ? stock_problem(ui, record, &minerals, &gas) : NULL;
-+		if (problem) {
-+			char unavailable[TOOLTIP_TEXT];
-+			snprintf(unavailable, sizeof unavailable, "%s\n%s", (const char *)text, problem);
-+			kp_ui_tooltip_over(ui, d->left + b->left, d->top - 1 + b->top,
-+				(const uint8_t *)unavailable, cost_line);
-+			ui->tooltip.command = 1;
-+			return;
- 		}
+-		}
 -		size_t length = strlen((const char *)text);
 -		snprintf((char *)plain + length, sizeof plain - length, "\nTap again to confirm");
- 	}
+-	}
  	kp_ui_tooltip_over(ui, d->left + b->left, d->top - 1 + b->top, text, cost_line);
 +	ui->tooltip.command = 1;
  }
  
  void kp_ui_card_tooltip(KpUi *ui, int32_t c)
-@@ -516,6 +560,33 @@ void kp_ui_card_tooltip(KpUi *ui, int32_t c)
+@@ -516,6 +578,40 @@ void kp_ui_card_tooltip(KpUi *ui, int32_t c)
  	show_text(ui, s ? s + 2 : NULL);
  }
  
@@ -407,15 +517,22 @@ index 6acc30d..23dbf60 100644
 +void kp_ui_card_confirm(KpUi *ui, int accept)
 +{
 +	KpUiCard *k = cc(ui);
-+	if (!k->confirm_pending || !k->confirm_record || k->dialog < 0) return;
-+	KpUiControl *c = &ui->controls[k->confirm_control];
-+	if (accept && c->parent == k->dialog && (c->flags & KP_UI_VISIBLE) && armed_purchase(ui, c)) {
++	if (!k->confirm_pending) return;
++	if (accept && k->confirm_pending == KP_UI_CONFIRM_CANCEL_STATUS) {
++		kp_ui_status_confirm_cancel(ui);
++	} else if (accept && k->confirm_record && k->dialog >= 0) {
++		KpUiControl *c = &ui->controls[k->confirm_control];
++		if (c->parent != k->dialog || !(c->flags & KP_UI_VISIBLE) || !armed_purchase(ui, c)) goto done;
 +		const uint8_t *record = record_of(ui, c);
++		if (kp_le_u32(record + 8) == 0x47c770 &&
++			(!k->cancel_unit || ui->hud.status_unit != k->cancel_unit ||
++			 kp_unit_get_queue_slot(ui->game, k->cancel_unit) != k->cancel_queue)) goto done;
 +		int64_t minerals, gas;
 +		const char *problem = stock_problem(ui, record, &minerals, &gas);
 +		if (problem) kp_ui_error_line(ui, (const uint8_t *)problem);
 +		else kp_ui_button_action(ui, kp_le_u32(record + 8), (uint16_t)kp_le_u16(record + 14), k->confirm_shift);
 +	}
++done:
 +	kp_ui_card_unarm(ui);
 +	kp_ui_card_hide_tooltip(ui);
 +}
@@ -423,7 +540,7 @@ index 6acc30d..23dbf60 100644
  /* --- a replay's panel --- */
  
  /* GetReplayElapsedSeconds 0x480d70: the header speed's frame time 0x4ef660 by the frame, a 32-bit product. */
-@@ -634,6 +705,17 @@ void kp_ui_card_refresh(KpUi *ui)
+@@ -634,6 +730,17 @@ void kp_ui_card_refresh(KpUi *ui)
  			highlight(ui);
  		}
  	}
@@ -441,7 +558,7 @@ index 6acc30d..23dbf60 100644
  }
  
  void kp_ui_card_override(KpUi *ui, uint16_t set)
-@@ -659,6 +741,7 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+@@ -659,6 +766,7 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
  {
  	KpUiInteract stock = kp_ui_type_interact(c->type);
  	const uint8_t *rec;
@@ -449,7 +566,7 @@ index 6acc30d..23dbf60 100644
  	switch (e->type) {
  	case KP_UI_MOUSE_MOVE: { /* CommandButtonMouseMove 0x4a0740 */
  		int32_t self = (int32_t)(c - ui->controls);
-@@ -674,7 +757,12 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+@@ -674,7 +782,12 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
  		return stock(ui, c, e);
  	}
  	case KP_UI_LEFT_DOWN: case KP_UI_LEFT_DOUBLE:
@@ -463,27 +580,37 @@ index 6acc30d..23dbf60 100644
  	case KP_UI_LEFT_UP:
  		(void)stock(ui, c, e);
  		card_hover(ui, e);
-@@ -690,18 +778,30 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+@@ -690,18 +803,39 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
  			rec = record_of(ui, c);
  			if (!rec) return 1;
  			uint32_t action = kp_le_u32(rec + 8);
 -			int confirm = armed_purchase(ui, c);
 -			kp_ui_card_unarm(ui);
 -			if (!confirm && ui->single_slot && ui->launcher_touch && purchase_action(action)) {
-+			if (ui->single_slot && !kp_ui_card_is_cancel(ui, c)) {
- 				KpUiCard *k = cc(ui);
+-				KpUiCard *k = cc(ui);
 -				int32_t self = (int32_t)(c - ui->controls);
 -				k->confirm_control = self;
 -				k->confirm_record = c->user;
 -				k->confirm_selection = ui->hud.selection_serial;
 -				kp_ui_mark_dirty(ui, self);
 -				kp_ui_card_tooltip(ui, self);
--				return 1;
++			const char *cancel = cancel_prompt(action);
++			KpUiCard *k = cc(ui);
++			if (ui->single_slot && cancel) {
++				inspect_command(ui, c);
++				snprintf((char *)k->purchase_label, sizeof k->purchase_label, "%s", cancel);
++				k->purchase_count = 0;
++				k->confirm_shift = ui->input.keys[0];
++				k->cancel_unit = ui->hud.status_unit;
++				k->cancel_queue = k->cancel_unit ? kp_unit_get_queue_slot(ui->game, k->cancel_unit) : 0;
++				k->confirm_pending = KP_UI_CONFIRM_CANCEL_CARD;
+ 				return 1;
+ 			}
++			if (ui->single_slot && !kp_ui_card_is_cancel(ui, c)) {
 +				int64_t minerals, gas;
 +				const char *problem = stock_problem(ui, rec, &minerals, &gas);
 +				if (problem) {
 +					inspect_command(ui, c);
-+					kp_ui_error_line(ui, (const uint8_t *)problem);
 +					return 1;
 +				}
 +				if (!e->param && ui->touch_placement && !armed_purchase(ui, c)) {
@@ -493,18 +620,17 @@ index 6acc30d..23dbf60 100644
 +				if (purchase_action(action)) {
 +					inspect_command(ui, c);
 +					snprintf((char *)k->purchase_label, sizeof k->purchase_label, "%s", (const char *)ui->tooltip.text);
-+					k->purchase_minerals = (uint16_t)minerals;
-+					k->purchase_gas = (uint16_t)gas;
++					k->purchase_count = kp_ui_card_tooltip_resources(ui, k->purchase_costs);
 +					k->confirm_shift = ui->input.keys[0];
-+					k->confirm_pending = 1;
++					k->confirm_pending = KP_UI_CONFIRM_PURCHASE;
 +					return 1;
 +				}
- 			}
++			}
 +			kp_ui_card_unarm(ui);
  			kp_ui_button_action(ui, action, (uint16_t)kp_le_u16(rec + 14), ui->input.keys[0]);
  			return 1;
  		}
-@@ -734,7 +834,13 @@ static int hotkey(KpUi *ui, KpUiEvent *e)
+@@ -734,7 +868,13 @@ static int hotkey(KpUi *ui, KpUiEvent *e)
  		const uint8_t *rec = record_of(ui, b), *s;
  		if (b->id < 0 || b->id > 9 || !(b->flags & KP_UI_VISIBLE) || (b->flags & KP_UI_DISABLED) || rec == NULL) continue;
  		s = kp_ui_tbl(ui, KP_UI_STAT_TXT, kp_le_u16(rec + 16));
@@ -720,7 +846,7 @@ index d5f672f..8fbc401 100644
  		moved |= pan_remainder(ui);
  	}
 diff --git a/native/kp_core/src/ui/kp_ui_status.c b/native/kp_core/src/ui/kp_ui_status.c
-index 68ab3d4..a60f6c6 100644
+index 68ab3d4..9bdf7d1 100644
 --- a/native/kp_core/src/ui/kp_ui_status.c
 +++ b/native/kp_core/src/ui/kp_ui_status.c
 @@ -583,6 +583,34 @@ static void kills_text(KpUi *ui)
@@ -758,6 +884,58 @@ index 68ab3d4..a60f6c6 100644
  int kp_ui_web_status_kind(const KpUi *ui, const KpUiControl *c)
  {
  	if (!ui->single_slot || !ui->game || ui->status.panel < 0 || c->parent != ui->status.panel || !c->text)
+@@ -1677,6 +1705,41 @@ static void send_cancel(KpUi *ui, KpUiControl *c)
+ 	}
+ }
+ 
++/* The slot may finish or advance while the confirmation is open. */
++void kp_ui_status_confirm_cancel(KpUi *ui)
++{
++	KpUiCard *k = &ui->card;
++	int32_t index = ctl(ui, (int16_t)k->cancel_id);
++	int64_t unit = status_unit(ui);
++	if (index < 0 || !unit || unit != k->cancel_unit || ui->status.mode != k->cancel_mode ||
++		ui->hud.selection_serial != k->confirm_selection ||
++		kp_unit_get_queue_slot(game(ui), unit) != k->cancel_queue) return;
++	KpUiControl *c = at(ui, index);
++	if ((c->flags & KP_UI_VISIBLE) && !(c->flags & KP_UI_DISABLED) && c->slot.frame == k->cancel_frame) send_cancel(ui, c);
++}
++
++static void confirm_slot_cancel(KpUi *ui, KpUiControl *c)
++{
++	KpUiCard *k = &ui->card;
++	int64_t unit = status_unit(ui);
++	const char *text;
++	if (k->confirm_pending || !unit || game(ui)->w->replay || (c->flags & KP_UI_DISABLED)) return;
++	if (c->id == C_RESEARCH) text = ui->status.mode == M_UPGRADE ? "Cancel upgrade?" : "Cancel research?";
++	else if (c->id == C_ADDON) text = ui->status.mode == M_MORPH ? "Cancel morph?" : "Cancel add-on construction?";
++	else if (c->id >= C_QUEUE && c->id <= C_QUEUE + 4) text = "Cancel production?";
++	else return;
++	kp_ui_card_unarm(ui);
++	k->cancel_unit = unit;
++	k->cancel_queue = kp_unit_get_queue_slot(game(ui), unit);
++	k->cancel_frame = c->slot.frame;
++	k->cancel_id = (uint16_t)c->id;
++	k->cancel_mode = ui->status.mode;
++	k->confirm_selection = ui->hud.selection_serial;
++	k->purchase_count = 0;
++	snprintf((char *)k->purchase_label, sizeof k->purchase_label, "%s", text);
++	k->confirm_pending = KP_UI_CONFIRM_CANCEL_STATUS;
++}
++
+ /* SelectionBoxClick 0x4a2000: Shift drops the box's unit, Ctrl keeps the boxes of its type, else the unit alone. */
+ static void box_click(KpUi *ui, KpUiControl *c)
+ {
+@@ -1727,7 +1790,8 @@ static int slot_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+ 	} else if (user(e, 4)) {
+ 		if (c->flags & KP_UI_VISIBLE) return 1;
+ 	} else if (user(e, KP_UI_CLOSE)) {
+-		send_cancel(ui, c);
++		if (ui->single_slot) confirm_slot_cancel(ui, c);
++		else send_cancel(ui, c);
+ 		return 1;
+ 	} else if (user(e, KP_UI_FOCUS_LOST)) {
+ 		hover_lost(ui, c);
 diff --git a/native/kp_core/src/ui/kp_ui_tooltip.c b/native/kp_core/src/ui/kp_ui_tooltip.c
 index 098dab5..84fe97a 100644
 --- a/native/kp_core/src/ui/kp_ui_tooltip.c
@@ -923,10 +1101,10 @@ index fc5a816..977dd79 100644
  	h -= close_room;
  	pw = w - 36;
 diff --git a/native/kp_present/kp_phone_hud.h b/native/kp_present/kp_phone_hud.h
-index 2247017..7fcdc53 100644
+index 2247017..e7b7edf 100644
 --- a/native/kp_present/kp_phone_hud.h
 +++ b/native/kp_present/kp_phone_hud.h
-@@ -42,6 +42,87 @@ int kp_canvas_phone_point(const KpCanvas *c, int32_t dialog, int32_t lx, int32_t
+@@ -42,6 +42,96 @@ int kp_canvas_phone_point(const KpCanvas *c, int32_t dialog, int32_t lx, int32_t
  }
  
  #ifdef __EMSCRIPTEN__
@@ -1011,12 +1189,30 @@ index 2247017..7fcdc53 100644
 +	}
 +}
 +
++static PhoneBox minimap_frame(const KpUi *ui)
++{
++	const KpUiSurface *s = &ui->controls[ui->minimap.dialog].bitmap;
++	PhoneBox map = control_rect(&ui->controls[ui->minimap.control]);
++	int x = phone_max(0, map.x - 3), y = phone_max(0, map.y - 3);
++	return phone_box(x, y, phone_min(s->w, map.x + map.w + 3) - x,
++		phone_min(s->h, map.y + map.h + 3) - y);
++}
++
  static void hud_minimap(KpCanvas *c, const KpUi *ui, PhoneBox dest)
  {
  	int dialog = ui->minimap.dialog, id = ui->minimap.control;
-@@ -59,25 +140,76 @@ static void hud_minimap(KpCanvas *c, const KpUi *ui, PhoneBox dest)
- 	frame.h = phone_min(d->bitmap.h, map.y + map.h + 3) - frame.y;
- 	dest = phone_fit(dest, frame.w, frame.h);
+@@ -52,32 +142,79 @@ static void hud_minimap(KpCanvas *c, const KpUi *ui, PhoneBox dest)
+ 	if (!d->bitmap.pixels) return;
+ 	map = control_rect(&ui->controls[id]);
+ 	if (map.w <= 0 || map.h <= 0) return;
+-	/* The map face is opaque. The surrounding strip uses only the original inner bezel. */
+-	frame.x = phone_max(0, map.x - 3);
+-	frame.y = phone_max(0, map.y - 3);
+-	frame.w = phone_min(d->bitmap.w, map.x + map.w + 3) - frame.x;
+-	frame.h = phone_min(d->bitmap.h, map.y + map.h + 3) - frame.y;
+-	dest = phone_fit(dest, frame.w, frame.h);
++	frame = minimap_frame(ui);
++	if (frame.w <= 0 || frame.h <= 0) return;
  	PhoneBox face = scale_rect(map, frame, dest);
 -	phone_blit(&c->canvas, &d->bitmap, frame, dest, 1);
 -	phone_blit(&c->canvas, &d->bitmap, map, face, 0);
@@ -1103,7 +1299,7 @@ index 2247017..7fcdc53 100644
  	if (label && *label && (button->flags & KP_UI_CAPTION_PREFIX)) label++;
  	(void)phone_menu_label(label, plate.x, plate.y, plate.w, plate.h, 19, 0);
  	native = control_rect(button);
-@@ -102,41 +234,140 @@ static void hud_portrait(KpCanvas *c, KpUi *ui, PhoneBox box)
+@@ -102,41 +239,140 @@ static void hud_portrait(KpCanvas *c, KpUi *ui, PhoneBox box)
  	bezel.h = phone_min(d->bitmap.h, video.y + video.h + 5) - bezel.y;
  	if (bezel.w <= 0 || bezel.h <= 0) return;
  	dest = phone_box(box.x, box.y, box.w, box.w * bezel.h / bezel.w);
@@ -1271,7 +1467,7 @@ index 2247017..7fcdc53 100644
  		}
  	}
  }
-@@ -161,7 +392,9 @@ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
+@@ -161,7 +397,10 @@ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
  		int label_x = x + side + 4;
  		if (kp_ui_web_resource_icon(ui, k, &icon)) {
  			PhoneBox art = phone_box(x, area.y + (area.h - side) / 2, side, side);
@@ -1279,10 +1475,11 @@ index 2247017..7fcdc53 100644
 +			PhoneBox fit = phone_fit(art, icon.w, icon.h);
 +			phone_hud_blit(&c->canvas, NULL, &icon, phone_box(0, 0, icon.w, icon.h), fit, 1);
 +			phone_art(&c->canvas, "game\\icons.grp", (uint8_t)k->wuser, fit, 1, 0, 0, 0, 0);
++			phone_resource_icon((uint8_t)k->wuser, icon.pixels, icon.w, icon.h, ui->effects.palette);
  		}
  		(void)phone_menu_label(k->text, label_x, area.y, slot - side - 5, area.h,
  			kp_ui_web_resource_label(ui, k, NULL) + 5, 0);
-@@ -172,7 +405,7 @@ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
+@@ -172,7 +411,7 @@ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
  		PhoneBox box = control_rect(k), dst;
  		if (!(k->flags & KP_UI_VISIBLE) || !k->text || kp_ui_web_resource_label(ui, k, NULL)) continue;
  		dst = phone_box(area.x + (area.w - box.w) / 2, area.y + area.h - 1, box.w, box.h);
@@ -1291,7 +1488,7 @@ index 2247017..7fcdc53 100644
  	}
  }
  
-@@ -191,12 +424,15 @@ static void hud_commands(KpCanvas *c, KpUi *ui, PhoneBox safe, int side, int gap
+@@ -191,12 +430,15 @@ static void hud_commands(KpCanvas *c, KpUi *ui, PhoneBox safe, int side, int gap
  		row = slot / 3;
  		column = slot % 3;
  		cancel = !cancellation && kp_ui_card_is_cancel(ui, k);
@@ -1309,34 +1506,33 @@ index 2247017..7fcdc53 100644
  		native = source;
  		native.x += d->left;
  		native.y += d->top;
-@@ -212,10 +448,23 @@ static void hud_messages(KpCanvas *c, KpUi *ui, PhoneBox column)
+@@ -212,12 +454,20 @@ static void hud_messages(KpCanvas *c, KpUi *ui, PhoneBox column)
  	if (line_width < 60 || column.h <= 0) return;
  	tip = kp_ui_tooltip(ui, &x, &y, &w, &h);
  	if (tip && w > 0 && h > 0 && w <= tip->w && h <= tip->h) {
 -		int width = phone_min(line_width, w * 7 / 5), height = phone_min((bottom - top) / 2, h * width / w);
-+		static const char *const names[] = { "Minerals", "Gas", "Energy", "Energy", "Energy", "Supply", "Control", "Psi" };
-+		char text[768];
-+		int height = phone_min((bottom - top) / 2, phone_max(62, h * 2 + 18));
-+		int width = phone_min(line_width, phone_max(264, w * 7 / 5));
-+		size_t used = (size_t)snprintf(text, sizeof text, "%s", ui->tooltip.text);
-+		const char *separator = "\n";
-+		if (ui->tooltip.command) {
-+			for (int i = 0; i < 8; i++) {
-+				if (!ui->card.costs[i]) continue;
-+				used += (size_t)snprintf(text + used, sizeof text - used, "%s%s %u",
-+					separator, names[i], (unsigned)ui->card.costs[i]);
-+				separator = "  /  ";
-+			}
-+		}
- 		if (height > 0) {
+-		if (height > 0) {
 -			PhoneBox dest = phone_box(line_x + (line_width - width) / 2, bottom - height, width, height);
 -			phone_blit(&c->canvas, tip, phone_box(0, 0, w, h), dest, 0);
-+			(void)phone_menu_label((const uint8_t *)text, line_x + (line_width - width) / 2,
-+				bottom - height, width, height, 21, 0);
- 			bottom -= height + 6;
+-			bottom -= height + 6;
++		int width = phone_min(line_width, phone_max(342, w * 7 / 5));
++		uint32_t resources[KP_UI_TOOLTIP_RESOURCES][2] = {{0}};
++		int count = kp_ui_card_tooltip_resources(ui, resources);
++		const KpUiFile *art = kp_ui_file(ui->grps, ui->grp_count, "game\\icons.grp");
++		for (int i = 0; art && i < count; i++) {
++			const uint8_t *pixels;
++			int32_t iw, ih;
++			int frame = resources[i][0];
++			if (kp_ui_grp_bitmap(art->data, art->size, frame, &iw, &ih, &pixels) == 0)
++				phone_resource_icon(frame, pixels, iw, ih, ui->effects.palette);
  		}
++		int reserved = phone_tooltip(ui->tooltip.text, line_x + (line_width - width) / 2, top, width, bottom - top,
++			&resources[0][0], count);
++		bottom -= reserved + 6;
  	}
-@@ -226,7 +475,7 @@ static void hud_messages(KpCanvas *c, KpUi *ui, PhoneBox column)
+ 	if (ui->hud.textbox >= 0) {
+ 		const KpUiControl *box = &ui->controls[ui->hud.textbox];
+@@ -226,7 +476,7 @@ static void hud_messages(KpCanvas *c, KpUi *ui, PhoneBox column)
  			if (ink.w > 0 && ink.h > 0) {
  				int width = phone_min(box->bitmap.w, line_width), height = box->bitmap.h * width / box->bitmap.w;
  				PhoneBox dest = phone_box(line_x + (line_width - width) / 2, bottom - height, width, height);
@@ -1345,7 +1541,7 @@ index 2247017..7fcdc53 100644
  				if (ui->hud.textbox_mode != 0) phone_hud_hit(c, ui->hud.textbox, control_rect(box), dest);
  				bottom -= height + 4;
  			}
-@@ -275,7 +524,7 @@ static void hud_leaderboard(KpCanvas *c, KpUi *ui, PhoneBox mini)
+@@ -275,7 +525,7 @@ static void hud_leaderboard(KpCanvas *c, KpUi *ui, PhoneBox mini)
  	dest.h = content.h * dest.w / content.w;
  	dest.x = mini.x + mini.w - dest.w;
  	dest.y = mini.y + mini.h + 6;
@@ -1354,7 +1550,23 @@ index 2247017..7fcdc53 100644
  }
  
  static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int count, PhoneBox bounds)
-@@ -301,18 +550,18 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+@@ -291,7 +541,14 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ 	if (safe.w < 260 || safe.h < 265) return 0;
+ 	button = phone_min(button, (safe.h - row - 48) / 4);
+ 	mini = phone_box(safe.x + safe.w - map, safe.y + (landscape ? 0 : row + gap), map, map);
+-	menu = phone_box(safe.x + safe.w - menu_width - (landscape ? map + gap : 0), safe.y, menu_width, row);
++	if (ui->minimap.dialog >= 0 && ui->minimap.control >= 0) {
++		PhoneBox frame = minimap_frame(ui);
++		if (frame.w > 0 && frame.h > 0) {
++			PhoneBox fit = phone_fit(mini, frame.w, frame.h);
++			mini = phone_box(safe.x + safe.w - fit.w, mini.y, fit.w, fit.h);
++		}
++	}
++	menu = phone_box(mini.x + (landscape ? -gap - menu_width : mini.w - menu_width), safe.y, menu_width, row);
+ 	mid = safe.x + safe.w / 2;
+ 	resource_right = menu.x - gap;
+ 	/* Landscape has the minimap beside Menu. Shift the centred band only if it would overlap. */
+@@ -301,18 +558,18 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
  		safe.y, resource_w, row);
  	face_w = phone_min(menu_width, phone_max(67, map * 59 / 100));
  	face = landscape ? phone_box(mini.x - gap - face_w, safe.y + row + gap, face_w, face_w) :
@@ -1379,7 +1591,7 @@ index 2247017..7fcdc53 100644
  		int width = phone_min(safe.w - 16, 610);
  		messages = phone_box(safe.x + (safe.w - width) / 2, top, width, messages_y - top);
  	}
-@@ -333,7 +582,7 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+@@ -333,7 +590,7 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
  	hud_unit(c, ui, unit);
  	hud_portrait(c, ui, face);
  	hud_commands(c, ui, safe, button, gap);
@@ -1401,3 +1613,22 @@ index b25d355..fe12e85 100644
  typedef struct {
  	int32_t dialog, sx, sy, sw, sh, x, y, w, h;
  } KpHudSlice;
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+index 2cccae1..837c924 100644
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -23,6 +23,14 @@ EM_JS(int, phone_menu_label, (const uint8_t *text, int x, int y, int w, int h, i
+ 	menu.label(UTF8ToString(text), x, y, w, h, style, scroll);
+ 	return 1;
+ })
++EM_JS(void, phone_resource_icon, (int frame, const uint8_t *pixels, int w, int h, const uint8_t *palette), {
++	Module.kpLauncher?.menuUI?.resourceIcon(frame, HEAPU8.subarray(pixels, pixels + w * h), w, h,
++		HEAPU8.subarray(palette, palette + 1024));
++})
++EM_JS(int, phone_tooltip, (const uint8_t *text, int x, int y, int w, int h, const uint32_t *costs, int count), {
++	const data = HEAPU32.subarray(costs / 4, costs / 4 + count * 2);
++	return Module.kpLauncher?.menuUI?.tooltip(UTF8ToString(text), x, y, w, h, data) || 0;
++})
+ EM_JS(int, phone_menu_missions, (int expansion, int race, int x, int y, int w, int h, int back), {
+ 	const menu = Module.kpLauncher?.menuUI;
+ 	return menu ? (menu.missions(expansion, race, x, y, w, h, back) ? 2 : 1) : 0;

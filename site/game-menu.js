@@ -7,9 +7,10 @@ const labelStyles = [
   'positive', 'button single-line', 'pause-close',
   'hud log', 'hud notice',
   'hud metadata', 'hud metadata healthy', 'hud metadata warning', 'hud metadata damaged', 'hud menu', 'hud detail',
-  'hud tooltip',
 ];
 const plainText = text => text.replace(/[\x01-\x08\x0b-\x1f]/g, '').trim();
+const resourceNames = ['Minerals', 'Vespene gas', 'Vespene gas', 'Vespene gas', 'Control', 'Supply', 'Psi',
+  'Energy', 'Energy', 'Energy'];
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -22,6 +23,12 @@ export function createGameMenu(canvas) {
   const layer = element('div', 'game-menu-layer');
   const labels = element('div', 'game-menu-labels');
   labels.setAttribute('aria-hidden', 'true');
+  const tooltip = element('div', 'game-menu-label');
+  tooltip.dataset.kind = 'hud tooltip';
+  tooltip.hidden = true;
+  const tooltipText = element('div', 'game-tooltip-text');
+  const tooltipCost = element('div', 'game-resource-list');
+  tooltip.append(tooltipText, tooltipCost);
   const panel = element('section', 'game-missions');
   panel.setAttribute('aria-label', 'Campaign missions');
   const heading = element('h2', 'game-missions-heading');
@@ -41,7 +48,7 @@ export function createGameMenu(canvas) {
   const purchaseTitle = element('h2', 'game-purchase-title');
   purchaseTitle.id = 'game-purchase-title';
   purchaseDialog.setAttribute('aria-labelledby', purchaseTitle.id);
-  const purchaseCost = element('p', 'game-purchase-cost');
+  const purchaseCost = element('div', 'game-purchase-cost game-resource-list');
   const purchaseActions = element('div', 'game-purchase-actions');
   const buy = element('button', 'game-menu-button game-positive', 'Buy');
   const cancelPurchase = element('button', 'game-menu-button', 'Cancel');
@@ -49,11 +56,29 @@ export function createGameMenu(canvas) {
   cancelPurchase.autofocus = true;
   purchaseActions.append(buy, cancelPurchase);
   purchaseDialog.append(purchaseTitle, purchaseCost, purchaseActions);
-  layer.append(labels, panel, back, buildActions, purchaseDialog);
+  layer.append(labels, tooltip, panel, back, buildActions, purchaseDialog);
   canvas.after(layer);
 
   let width, height, viewWidth, viewHeight, count, active, campaign, action = 0, buildAction = 0, purchaseAction = 0;
+  let tooltipVisible, tooltipKey, tooltipBox, tooltipHeight;
   const scrollPositions = new Map();
+  const resources = new Map();
+
+  function showCosts(row, data) {
+    row.replaceChildren();
+    row.hidden = !data.length;
+    for (let i = 0; i < data.length; i += 2) {
+      const frame = data[i], amount = data[i + 1];
+      const item = element('span', 'game-resource-amount');
+      item.setAttribute('aria-label', `${resourceNames[frame]} ${amount}`);
+      const icon = element('img', 'game-resource-icon');
+      icon.alt = resourceNames[frame];
+      icon.dataset.frame = frame;
+      if (resources.has(frame)) icon.src = resources.get(frame);
+      item.append(icon, String(amount));
+      row.append(item);
+    }
+  }
 
   function place(node, x, y, w, h) {
     const box = `${100 * x / width}% ${100 * y / height}% ${100 * w / width}% ${100 * h / height}%`;
@@ -96,7 +121,7 @@ export function createGameMenu(canvas) {
 
   return {
     randomMap,
-    purchase(text, minerals, gas) {
+    purchase(text, costs, cancel) {
       if (!text) {
         if (purchaseDialog.open) purchaseDialog.close();
         purchaseAction = 0;
@@ -104,9 +129,9 @@ export function createGameMenu(canvas) {
       }
       if (!purchaseDialog.open) {
         purchaseTitle.textContent = plainText(text).split('\n')[0];
-        const cost = [minerals && 'Minerals ' + minerals, gas && 'Gas ' + gas].filter(Boolean);
-        purchaseCost.hidden = !cost.length;
-        purchaseCost.textContent = cost.join(' · ');
+        showCosts(purchaseCost, costs);
+        buy.textContent = cancel ? 'Yes' : 'Buy';
+        cancelPurchase.textContent = cancel ? 'Keep' : 'Cancel';
         purchaseDialog.showModal();
       }
       const next = purchaseAction;
@@ -131,7 +156,47 @@ export function createGameMenu(canvas) {
       height = h;
       count = 0;
       active = false;
+      tooltipVisible = false;
       randomMap.reset();
+    },
+    resourceIcon(frame, pixels, w, h, palette) {
+      if (resources.has(frame)) return;
+      const source = document.createElement('canvas');
+      source.width = w;
+      source.height = h;
+      const drawing = source.getContext('2d');
+      const image = drawing.createImageData(w, h);
+      for (let i = 0; i < pixels.length; i++) {
+        if (!pixels[i]) continue;
+        const index = 4 * pixels[i];
+        image.data.set(palette.subarray(index, index + 3), i * 4);
+        image.data[i * 4 + 3] = 255;
+      }
+      drawing.putImageData(image, 0, 0);
+      const url = source.toDataURL();
+      resources.set(frame, url);
+      for (const icon of layer.querySelectorAll(`img[data-frame="${frame}"]`)) icon.src = url;
+    },
+    tooltip(text, x, y, w, h, data) {
+      tooltipVisible = true;
+      tooltip.hidden = false;
+      const box = [x / width, (height - y - h) / height, w / width, h / height];
+      const geometry = box.join(' ') + ' ' + viewWidth + ' ' + viewHeight;
+      if (tooltipBox !== geometry) {
+        const [left, bottom, size, max] = box.map(value => `${100 * value}%`);
+        Object.assign(tooltip.style, {left, bottom, width: size, maxHeight: max});
+      }
+      const key = text + '|' + data.join(',');
+      if (key !== tooltipKey) {
+        tooltipText.textContent = plainText(text);
+        showCosts(tooltipCost, data);
+      }
+      if (tooltipKey !== key || tooltipBox !== geometry) {
+        tooltipHeight = Math.ceil(tooltip.offsetHeight * height / (viewHeight || canvas.clientHeight));
+        tooltipKey = key;
+        tooltipBox = geometry;
+      }
+      return tooltipHeight;
     },
     label(text, x, y, w, h, style, scroll) {
       text = plainText(text);
@@ -150,7 +215,7 @@ export function createGameMenu(canvas) {
       node.hidden = false;
       place(node, x, y, w, h);
       if (kind === 'back-arrow') return;
-      if (body || kind === 'hud log' || kind === 'hud notice' || kind === 'hud tooltip') {
+      if (body || kind === 'hud log' || kind === 'hud notice') {
         if (node.dataset.size) {
           node.style.fontSize = '';
           delete node.dataset.size;
@@ -209,6 +274,7 @@ export function createGameMenu(canvas) {
       list.scrollTop = scrollPositions.get(campaign) || 0;
     },
     finish() {
+      tooltip.hidden = !tooltipVisible;
       randomMap.finish();
       for (let i = count; i < labels.children.length; i++) labels.children[i].hidden = true;
       if (!active && campaign !== undefined) {

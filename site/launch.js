@@ -20,6 +20,11 @@ const raceLabels = { terran: 'Терраны', zerg: 'Зерги', protoss: 'П�
 let library;
 let registration;
 let menuFiles;
+let preparingGame = false;
+let restartingForUpdate = false;
+const workers = navigator.serviceWorker;
+const startedWithWorker = Boolean(workers?.controller);
+let controller = workers?.controller;
 let progress;
 try {
   progress = JSON.parse(localStorage.getItem(progressKey)) || {};
@@ -34,7 +39,6 @@ function updateProgress() {
 }
 
 async function enableWorker() {
-  const workers = navigator.serviceWorker;
   if (!workers) throw new Error('Откройте приложение по HTTPS или на localhost.');
   registration = await workers.getRegistration('./');
   if (!registration?.active || !workers.controller) {
@@ -56,21 +60,30 @@ async function enableWorker() {
       });
     }
   }
-  checkUpdate();
 }
 
-function checkUpdate() {
-  if (!navigator.onLine || !registration) return;
-  registration.update().catch(() => {});
+function restartForUpdate() {
+  if (restartingForUpdate) return;
+  restartingForUpdate = true;
+  location.reload();
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) checkUpdate();
+  if (!document.hidden && navigator.onLine && menuFiles && registration) registration.update().catch(() => {});
 });
 
-navigator.serviceWorker?.addEventListener('message', event => {
+workers?.addEventListener('controllerchange', () => {
+  const next = workers.controller;
+  if (!next || next === controller) return;
+  const previous = controller;
+  controller = next;
+  if (previous) restartForUpdate();
+});
+
+workers?.addEventListener('message', event => {
   if (event.data?.type === 'can-apply-update' && event.source?.scriptURL === new URL('./local-files.js', location.href).href) {
-    event.ports[0]?.postMessage(menuFiles?.canUpdate() === true);
+    const ready = !preparingGame && (menuFiles?.canUpdate() ?? true);
+    event.ports[0]?.postMessage({automatic: true, ready});
   }
 });
 
@@ -101,6 +114,7 @@ fileInput.onchange = async () => {
   importProgress.hidden = false;
   importProgress.value = 0;
   status.textContent = 'Импорт ZIP…';
+  preparingGame = true;
   try {
     await enableWorker();
     library = await importLibrary(file, fraction => {
@@ -115,6 +129,7 @@ fileInput.onchange = async () => {
     importProgress.hidden = true;
     await launch();
   } catch (error) {
+    preparingGame = false;
     importProgress.hidden = true;
     fileInput.value = '';
     shell(error.message, true);
@@ -218,7 +233,7 @@ async function readBytes(path) {
 async function readRemasteredUI(archives) {
   const pack = archives.find(entry => entry.name === uiName);
   if (!pack) return {};
-  const end = Math.min(pack.size, 512 * 1024) - 1;
+  const end = Math.min(pack.size, 3 * 1024 * 1024) - 1;
   const response = await fetch(packPath + uiName, { headers: { Range: 'bytes=0-' + end } });
   if (response.status !== 206) throw new Error('Не удалось прочитать оформление Remastered.');
   const head = new Uint8Array(await response.arrayBuffer());
@@ -266,6 +281,7 @@ window.addEventListener('pagehide', endContacts);
 document.addEventListener('visibilitychange', () => { if (document.hidden) endContacts(); });
 
 async function launch(mission = '') {
+  preparingGame = true;
   shell('Запуск игры…');
   const probe = document.createElement('canvas').getContext('webgl2');
   if (!probe) throw new Error('Браузер не смог открыть WebGL 2.');
@@ -396,7 +412,7 @@ async function launch(mission = '') {
       if (!navigator.onLine) return 'Update unavailable.';
       if (!registration) await enableWorker();
       await config._commit;
-      return applyGameUpdate(registration, reload);
+      return applyGameUpdate(registration, restartForUpdate, {force: true});
     },
     replaceZip: () => reload({openFiles: true}),
     reload,
@@ -408,6 +424,7 @@ async function launch(mission = '') {
   script.src = './engine/koprulu.js';
   script.onerror = () => reload({ openFiles: true, message: 'Не удалось загрузить движок.' });
   document.head.append(script);
+  preparingGame = false;
 }
 
 // Keep Safari's page gestures out of the game, including its HTML menus.
@@ -443,6 +460,12 @@ async function openLibrary() {
   }
   if (!library) {
     await enableWorker();
+    if (startedWithWorker && navigator.onLine) {
+      shell('Проверка обновлений…');
+      await applyGameUpdate(registration, restartForUpdate);
+      if (restartingForUpdate) return;
+      shell('Проверка архива…');
+    }
     library = await getLibrary();
   }
   const message = sessionStorage.getItem('starcraft-mobile.launch-status') || '';
@@ -455,6 +478,8 @@ async function openLibrary() {
 }
 
 openLibrary().catch(error => {
+  if (restartingForUpdate) return;
+  preparingGame = false;
   console.error(error);
   shell(error.message, true);
 });

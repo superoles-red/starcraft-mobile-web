@@ -424,36 +424,55 @@ function observe(worker, condition, timeout) {
   });
 }
 
-function askToApply(worker) {
+function workerAccepted(worker, type, timeout) {
   return new Promise(resolve => {
     const channel = new MessageChannel();
-    const timer = setTimeout(() => finish(false), 6000);
+    const timer = setTimeout(() => finish(false), timeout);
     function finish(accepted) {
       clearTimeout(timer);
       channel.port1.close();
       resolve(accepted);
     }
     channel.port1.onmessage = event => finish(event.data === 'accepted');
-    try { worker.postMessage({type: 'apply-update'}, [channel.port2]); }
+    try { worker.postMessage({type}, [channel.port2]); }
     catch { finish(false); }
   });
 }
 
-export async function applyGameUpdate(registration, reload) {
+async function checkForRelease(registration, timeout) {
+  let timer;
+  try {
+    return await Promise.race([
+      registration.update().then(() => true).catch(() => false),
+      new Promise(resolve => { timer = setTimeout(() => resolve(false), timeout); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function applyGameUpdate(registration, reload, {force = false} = {}) {
   const service = navigator.serviceWorker;
   if (!navigator.onLine || !registration?.active || !service?.controller) return 'Update unavailable.';
   const current = service.controller;
-  if (!registration.installing && !registration.waiting) await registration.update();
+  const checked = await checkForRelease(registration, force ? 20000 : 8000);
+  if (service.controller !== current) {
+    reload();
+    return;
+  }
   const next = registration.installing || registration.waiting;
   if (!next) {
-    if (service.controller === current) return 'You have the latest version.';
+    if (!checked) return 'Could not check for updates.';
+    if (!force) return 'You have the latest version.';
+    if (!await workerAccepted(current, 'refresh-shell', 35000)) return 'The game files could not be refreshed.';
     reload();
     return;
   }
   if (!await observe(next, () => ['installed', 'activating', 'activated'].includes(next.state), 35000)) {
     return 'The update could not be downloaded.';
   }
-  if (service.controller === current && next.state === 'installed' && !await askToApply(next)) {
+  if (service.controller === current && next.state === 'installed' &&
+      !await workerAccepted(next, 'apply-update', 6000)) {
     if (service.controller === current) return 'The update is ready. Close other game windows.';
   }
   if (!await observe(next, () => service.controller === next, 15000)) return 'The update could not be applied.';
