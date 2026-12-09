@@ -1,0 +1,128 @@
+diff --git a/native/kp_convert/kp_convert.c b/native/kp_convert/kp_convert.c
+index 8ea498e..53cbfc4 100644
+--- a/native/kp_convert/kp_convert.c
++++ b/native/kp_convert/kp_convert.c
+@@ -22,7 +22,7 @@
+  *   icon DIR [--out generated]
+  *       the game's icon for the product's bundles (kp_icon.h), from a 1.17 install's StarCraft.exe (the profile's, by
+  *       its SHA-256): <out>/icon/ with icon-<size>.png, icon.ico, icon.icns and the ios/, web/ and android/res/ files
+- *   repack DIR [--out DIR] [--single] [--wav] [--res-log FILE] [--cache DIR] [--threads N] [--locales LIST] [--hd LIST]
++ *   repack DIR [--out DIR] [--single] [--wav] [--res-log FILE] [--cache DIR] [--threads N] [--locales LIST] [--locales-only] [--hd LIST]
+  *       the koprulu*.mpq repack of an install (kp_repack.h): its groups into generated/repack, or with --single one
+  *       koprulu.mpq (the movies' sets' and the languages' groups beside it) into generated/repack-single; a WAV as Ogg
+  *       Vorbis when that is smaller (--wav keeps the WAVs), a 1.17 movie as WebM (each encoded once into --cache,
+@@ -506,6 +506,7 @@ static int cmd_repack(int argc, char **argv)
+ 		else if (strcmp(argv[i], "--cache") == 0 && i + 1 < argc) c.cache = argv[++i];
+ 		else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) c.threads = atoi(argv[++i]);
+ 		else if (strcmp(argv[i], "--locales") == 0 && i + 1 < argc) locales_spec = argv[++i];
++		else if (strcmp(argv[i], "--locales-only") == 0) c.locales_only = 1;
+ 		else if (strcmp(argv[i], "--hd") == 0 && i + 1 < argc) hd_spec = argv[++i];
+ 		else if (argv[i][0] == '-' || dir) return -1;
+ 		else dir = argv[i];
+@@ -1208,7 +1209,7 @@ static const struct {
+ 	{ "digests", "digests DIR --out PATH", cmd_digests },
+ 	{ "extract", "extract DIR NAME OUT", cmd_extract },
+ 	{ "icon", "icon DIR [--out DIR]", cmd_icon },
+-	{ "repack", "repack DIR [--out DIR] [--single] [--wav] [--res-log FILE] [--cache DIR] [--threads N] [--locales LIST] [--hd LIST]",
++	{ "repack", "repack DIR [--out DIR] [--single] [--wav] [--res-log FILE] [--cache DIR] [--threads N] [--locales LIST] [--locales-only] [--hd LIST]",
+ 		cmd_repack },
+ 	{ "locale-check", "locale-check DIR [--locale L|all] [--out DIR]", cmd_locale_check },
+ 	{ "scenarios", "scenarios DIR [--specs DIR] [--out DIR]", cmd_scenarios },
+diff --git a/native/kp_convert/kp_repack.c b/native/kp_convert/kp_repack.c
+index 567eacc..01bc2bb 100644
+--- a/native/kp_convert/kp_repack.c
++++ b/native/kp_convert/kp_repack.c
+@@ -382,31 +382,33 @@ static Read *plan(KpRes *res, const KpRepackConfig *c, const KpData *d, const Kp
+ 	Read *reads = NULL;
+ 	int cap = 0, k, a, manifest;
+ 	*count = 0;
+-	for (k = 0; k < p->file_count; k++)
+-		if (add_read(&reads, count, &cap, p->files[k].name, -1, 0) != 0) goto memory;
+-	for (k = 0; movies && k < movies->count; k++) { /* a 1.17 install's, transcoded: stored as Remastered's SD set */
+-		char name[KP_REPACK_NAME], lower[KP_CINE_NAME];
+-		snprintf(name, sizeof name, "smk\\%s.smk", movies->movies[k].name);
+-		if (add_read(&reads, count, &cap, name, k, 0) != 0) goto memory;
+-		normalize(movies->movies[k].name, lower, sizeof lower);
+-		snprintf(name, sizeof name, KP_CINE_WEBM_FORMAT, KP_CINE_WEBM_FOLDER[0], lower);
+-		normalize(name, reads[*count - 1].stored, sizeof reads[*count - 1].stored);
+-	}
+-	manifest = *count;
+-	for (k = 0; k < c->extra_count; k++) {
+-		char key[KP_REPACK_NAME];
+-		normalize(c->extra[k], key, sizeof key);
+-		for (a = 0; a < p->absent_count; a++)
+-			if (strcmp(p->absent[a], key) == 0) break;
+-		if (a < p->absent_count || listed(reads, manifest, key) || listed(reads + manifest, *count - manifest, key)) continue;
+-		if (add_read(&reads, count, &cap, c->extra[k], -1, 0) != 0) goto memory;
++	if (!c->locales_only) {
++		for (k = 0; k < p->file_count; k++)
++			if (add_read(&reads, count, &cap, p->files[k].name, -1, 0) != 0) goto memory;
++		for (k = 0; movies && k < movies->count; k++) { /* a 1.17 install's, transcoded: stored as Remastered's SD set */
++			char name[KP_REPACK_NAME], lower[KP_CINE_NAME];
++			snprintf(name, sizeof name, "smk\\%s.smk", movies->movies[k].name);
++			if (add_read(&reads, count, &cap, name, k, 0) != 0) goto memory;
++			normalize(movies->movies[k].name, lower, sizeof lower);
++			snprintf(name, sizeof name, KP_CINE_WEBM_FORMAT, KP_CINE_WEBM_FOLDER[0], lower);
++			normalize(name, reads[*count - 1].stored, sizeof reads[*count - 1].stored);
++		}
++		manifest = *count;
++		for (k = 0; k < c->extra_count; k++) {
++			char key[KP_REPACK_NAME];
++			normalize(c->extra[k], key, sizeof key);
++			for (a = 0; a < p->absent_count; a++)
++				if (strcmp(p->absent[a], key) == 0) break;
++			if (a < p->absent_count || listed(reads, manifest, key) || listed(reads + manifest, *count - manifest, key)) continue;
++			if (add_read(&reads, count, &cap, c->extra[k], -1, 0) != 0) goto memory;
++		}
+ 	}
+ 	if (kp_res_install(res) == KP_RES_SOURCE_CASC) {
+ 		KpError e;
+ 		RawList fonts = { &reads, count, &cap, *count };
+ 		int failed = kp_locale_names(d, KP_LOCALE_BASE, add_listed, &fonts, &e) != 0;
+ 		if (failed) snprintf(err, err_size, "the TrueType fonts: %s", e.msg);
+-		if (!failed && (movie_names(res, catalog, &reads, count, &cap) != 0
++		if (!failed && !c->locales_only && (movie_names(res, catalog, &reads, count, &cap) != 0
+ 				|| (c->hd_set_count > 0 && portrait_names(res, d, &reads, count, &cap) != 0))) {
+ 			snprintf(err, err_size, "out of memory");
+ 			failed = 1;
+@@ -1004,6 +1006,10 @@ int kp_repack_write(KpRes *res, const KpRepackConfig *c, KpRepackReport *rep, ch
+ 			kp_res_repacks(res) ? "a repack" : "nothing");
+ 		return -1;
+ 	}
++	if (c->locales_only && (kind != KP_RES_SOURCE_CASC || !c->locale_count || c->hd_set_count)) {
++		snprintf(err, err_size, "locale-only export needs a Remastered install, languages and --hd none");
++		return -1;
++	}
+ 	if (!cinm || kp_cine_catalog(&catalog, cinm->data, cinm->size) != 0) {
+ 		snprintf(err, err_size, "the profile's movies (CINM) do not read");
+ 		return -1;
+@@ -1019,7 +1025,7 @@ int kp_repack_write(KpRes *res, const KpRepackConfig *c, KpRepackReport *rep, ch
+ 		if (!g) goto done;
+ 		g->planned++;
+ 	}
+-	if (kind == KP_RES_SOURCE_CASC) { /* the HD interface's files (ui_write) */
++	if (kind == KP_RES_SOURCE_CASC && !c->locales_only) { /* the HD interface's files (ui_write) */
+ 		int variants[KP_HD_SCR_VARIANTS], n = ui_variants(res, c, variants);
+ 		char key[KP_REPACK_NAME];
+ 		for (k = kp_hd_ui_scr_held(res, KP_HD_SCR_HD2) ? -1 : 0; k < 2 * n; k++) {
+@@ -1117,7 +1123,7 @@ int kp_repack_write(KpRes *res, const KpRepackConfig *c, KpRepackReport *rep, ch
+ 	for (k = 0; k < c->hd_set_count; k++) {
+ 		if (hd_write(res, c, &hd, c->hd_sets[k], groups, &group_count, &ranges, rep, err, err_size) != 0) goto done;
+ 	}
+-	if (kind == KP_RES_SOURCE_CASC && ui_write(res, c, &hd, groups, &group_count, &ranges, rep, err, err_size) != 0) goto done;
++	if (kind == KP_RES_SOURCE_CASC && !c->locales_only && ui_write(res, c, &hd, groups, &group_count, &ranges, rep, err, err_size) != 0) goto done;
+ 	rc = finish(groups, group_count, root, kp_buf_text(&head), &ranges, c->out, rep, err, err_size);
+ done:
+ 	hd_free(&hd);
+diff --git a/native/kp_convert/kp_repack.h b/native/kp_convert/kp_repack.h
+index 454db31..2c32ead 100644
+--- a/native/kp_convert/kp_repack.h
++++ b/native/kp_convert/kp_repack.h
+@@ -92,6 +92,7 @@ typedef struct {
+ 	int extra_count;
+ 	const char *const *locales; /* the languages whose speech goes in ("ruRU"; the install's: kp_res_raw_read) */
+ 	int locale_count;
++	int locales_only;       /* write only language data and the fonts */
+ 	const char *const *hd_sets; /* the HD sets that go in (KP_HD_REPACK_*: "hd2", "hd", "hd2-astc", "hd2-etc2") */
+ 	int hd_set_count;
+ 	int threads;            /* the encoder's threads (0: the processors) */

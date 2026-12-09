@@ -11,6 +11,7 @@ const importProgress = document.getElementById('import-progress');
 const reopen = document.getElementById('reopen');
 const safeAreaProbe = document.getElementById('safe-area');
 const coreName = 'koprulu-core.mpq';
+const localesName = 'koprulu-locales.mpq';
 const uiName = 'starcraft-ui.kpd';
 const packPath = 'generated/repack/';
 const params = new URLSearchParams(location.search);
@@ -287,11 +288,14 @@ async function launch(mission = '') {
   if (!probe) throw new Error('Браузер не смог открыть WebGL 2.');
   probe.getExtension('WEBGL_lose_context')?.loseContext();
   const maps = gameMaps();
-  const [core, mapFiles, hudFont, remastered] = await Promise.all([
+  const archiveNames = new Set(library.archives.map(entry => entry.name));
+  const hasRussian = archiveNames.has(localesName) && archiveNames.has('koprulu-locale-ruru.mpq');
+  const [core, mapFiles, hudFont, remastered, locales] = await Promise.all([
     readBytes(packPath + coreName),
     Promise.all(maps.map(async map => ({ ...map, data: await readBytes(map.path) }))),
     readBytes('./ui/Exo2.ttf'),
     readRemasteredUI(library.archives),
+    hasRussian ? readBytes(packPath + localesName) : null,
   ]);
   if (core.length < 32 || core[0] !== 0x4d || core[1] !== 0x50 || core[2] !== 0x51 || core[3] !== 0x1a) {
     throw new Error('Повреждён основной игровой архив.');
@@ -344,7 +348,10 @@ async function launch(mission = '') {
     },
     onEvent(type, name, value, extra) {
       if (type === 'menu' || type === 'briefing' || type === 'playing' || type === 'loaded') refreshViewport();
-      if (type === 'menu') atMenu = true;
+      if (type === 'menu') {
+        atMenu = true;
+        if (extra) config.menuUI.setLanguage(extra);
+      }
       if (type === 'briefing' || type === 'playing' || type === 'loaded') atMenu = false;
       if (type === 'playing' || type === 'loaded') activeGame = currentChoice(name, maps);
       if (type === 'saved' && activeGame) {
@@ -389,6 +396,7 @@ async function launch(mission = '') {
       fs.writeFile('/data/fonts/exo2/Exo2.ttf', hudFont, { canOwn: true });
       if (remastered.head) fs.writeFile('/data/' + packPath + uiName, remastered.head, { canOwn: true });
       fs.writeFile('/data/' + packPath + coreName, core, { canOwn: true });
+      if (locales) fs.writeFile('/data/' + packPath + localesName, locales, { canOwn: true });
       fs.writeFile('/data/generated/web_sizes.txt', sizes);
       if (mapFiles.length) fs.mkdirTree('/data/maps');
       for (const map of mapFiles) fs.writeFile('/data/maps/' + map.filename, map.data, { canOwn: true });

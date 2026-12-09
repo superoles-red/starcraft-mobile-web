@@ -1,0 +1,630 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index 71c7c42..44e4d38 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -156,7 +156,7 @@ static void launcher_save_details(KpFlow *f)
+ 	launcher_string("saveTime", ui->launcher_save_time, sizeof ui->launcher_save_time);
+ 	launcher_string("saveMission", mission, sizeof mission);
+ 	if (!ui->launcher_save_caption[0]) {
+-		snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s", "Last saved game");
++		snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s", kp_ui_web_text(ui, "Last saved game", "Последнее сохранение"));
+ 	}
+ 	if (!mission[0]) return;
+ 	for (int i = 0; i < campaign->table_count; i++) {
+@@ -169,8 +169,16 @@ static void launcher_save_details(KpFlow *f)
+ 			if (!row->label || !row->mission || row->cinematic ||
+ 				!kp_campaign_mission_name(campaign, row->mission, key, sizeof key) || strcmp(key, mission)) continue;
+ 			label = kp_ui_tbl(ui, KP_UI_GLUHIST, row->label);
+-			for (; *label && n + 1 < sizeof title; label++)
+-				if (*label >= 32 && *label <= 126) title[n++] = (char)*label;
++			size_t pos = 0, len = strlen((const char *)label);
++			while (pos < len) {
++				size_t start = pos;
++				int32_t cp = kp_text_next(label, len, &pos);
++				size_t bytes = pos - start;
++				if (cp < 32) continue;
++				if (n + bytes >= sizeof title) break;
++				memcpy(title + n, label + start, bytes);
++				n += bytes;
++			}
+ 			title[n] = 0;
+ 			if (n) snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s\n%s",
+ 				table->expansion ? "Brood War" : "StarCraft", title);
+@@ -4877,7 +4885,7 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
+ 				if (f->host.cine_has(f->host.ctx, LAUNCHER_MOVIES[i])) f->ui->launcher_movies |= (uint8_t)(1u << i);
+ 			f->glue.cinematics = f->ui->launcher_movies != 0;
+ 			kp_glue_menus(&f->glue, KP_GLUE_MAIN);
+-			launcher_event("menu", "", 0, "");
++			launcher_event("menu", "", 0, f->flags->locale);
+ 			return 0;
+ 		}
+ 	}
+diff --git a/native/kp_app/sdl/kp_app_cine.c b/native/kp_app/sdl/kp_app_cine.c
+index 49dfb9a..36fdd8c 100644
+--- a/native/kp_app/sdl/kp_app_cine.c
++++ b/native/kp_app/sdl/kp_app_cine.c
+@@ -402,7 +402,12 @@ static int caption_upload(KpApp *a, const KpCineSubs *subs, int cue, int32_t rw,
+ static void caption(KpApp *a, int32_t rw, int32_t rh)
+ {
+ 	KpAppCine *c = &a->cine;
+-	int cue = kp_flow_subtitles(&a->flow) ? kp_cine_run_cue(&c->run) : -1;
++	int subtitles = kp_flow_subtitles(&a->flow);
++#ifdef __EMSCRIPTEN__
++	/* The compact library has the original movie soundtracks and localized captions. */
++	if (a->flow.launcher && !strcmp(a->flow.text.locale, "ruRU")) subtitles = 1;
++#endif
++	int cue = subtitles ? kp_cine_run_cue(&c->run) : -1;
+ 	if (cue == c->caption_cue && c->run.movies == c->caption_movie && rw == c->caption_w && rh == c->caption_h) return;
+ 	c->caption_cue = cue;
+ 	c->caption_movie = c->run.movies;
+diff --git a/native/kp_app/sdl/kp_app_files.c b/native/kp_app/sdl/kp_app_files.c
+index 6be2833..5fdd701 100644
+--- a/native/kp_app/sdl/kp_app_files.c
++++ b/native/kp_app/sdl/kp_app_files.c
+@@ -312,6 +312,15 @@ int kp_app_res_open(KpApp *a, char *err, size_t err_size)
+ 		apk_close(a);
+ 		return -1;
+ 	}
++#ifdef __EMSCRIPTEN__
++	/* The optional language index adds its own groups beside the compact core. */
++	{
++		char index[1200], why[600];
++		kp_app_path(a, "generated/repack/koprulu-locales.mpq", index, sizeof index);
++		if (SDL_GetPathInfo(index, NULL) && kp_res_add_repack(a->res, index, why, sizeof why) != 0)
++			SDL_Log("data: %s (language pack skipped)", why);
++	}
++#endif
+ 	if (kp_res_install(a->res) == KP_RES_SOURCE_NONE)
+ 		SDL_Log("data: the original data from a repack");
+ 	else
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index a074e3b..7d1b184 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -928,7 +928,7 @@ enum { KP_UI_MENU_NONE, KP_UI_MENU_STATE, KP_UI_MENU_EXIT, KP_UI_MENU_INTRO, KP_
+ 	KP_UI_MENU_NETWORK };
+ enum {
+ 	KP_UI_LAUNCHER_HOME, KP_UI_LAUNCHER_CAMPAIGN, KP_UI_LAUNCHER_OPTIONS,
+-	KP_UI_LAUNCHER_HISTORY, KP_UI_LAUNCHER_FILES
++	KP_UI_LAUNCHER_HISTORY, KP_UI_LAUNCHER_FILES, KP_UI_LAUNCHER_LANGUAGE
+ };
+ enum {
+ 	KP_UI_LAUNCHER_FILE_EXPORT = 1, KP_UI_LAUNCHER_FILE_IMPORT, KP_UI_LAUNCHER_FILE_UPDATE,
+@@ -2035,6 +2035,8 @@ int kp_ui_menu_button_proc(KpUi *ui, KpUiControl *c, KpUiEvent *e);
+ enum { KP_UI_GAME_MENU, KP_UI_GAME_MENU_HELP, KP_UI_GAME_MENU_OPTIONS, KP_UI_GAME_MENU_QUIT_MISSION, KP_UI_GAME_MENU_QUIT,
+ 	KP_UI_GAME_MENU_SAVE, KP_UI_GAME_MENU_LOAD };
+ void kp_ui_game_menu(KpUi *ui, int which);
++int kp_ui_web_russian(const KpUi *ui);
++const char *kp_ui_web_text(const KpUi *ui, const char *english, const char *russian);
+ int32_t kp_ui_web_pause_close(KpUi *ui, int32_t dialog);
+ void kp_ui_draw_external_close(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const int16_t clip[4]);
+ /* The options dialogs (kp_ui_options.c): OpenSoundOptions 0x49ed20, OpenSpeedOptions 0x49f060, OpenVideoOptions
+diff --git a/native/kp_core/src/ui/kp_ui_card.c b/native/kp_core/src/ui/kp_ui_card.c
+index f756c15..d19eda0 100644
+--- a/native/kp_core/src/ui/kp_ui_card.c
++++ b/native/kp_core/src/ui/kp_ui_card.c
+@@ -89,16 +89,16 @@ static const uint8_t *record_of(const KpUi *ui, const KpUiControl *c)
+ 	return c->user ? ui->button_sets + c->user - 1 : NULL;
+ }
+ 
+-static const char *cancel_prompt(uint32_t action)
++static const char *cancel_prompt(const KpUi *ui, uint32_t action)
+ {
+ 	switch (action) {
+-	case 0x47c3b0: return "Cancel add-on construction?";
+-	case 0x47c3c0: return "Cancel research?";
+-	case 0x47c3d0: return "Cancel upgrade?";
+-	case 0x47c3e0: return "Cancel nuclear missile production?";
+-	case 0x47c4c0: return "Cancel construction?";
+-	case 0x47c4d0: return "Cancel morph?";
+-	case 0x47c770: return "Cancel production?";
++	case 0x47c3b0: return kp_ui_web_text(ui, "Cancel add-on construction?", "Отменить строительство модуля?");
++	case 0x47c3c0: return kp_ui_web_text(ui, "Cancel research?", "Отменить исследование?");
++	case 0x47c3d0: return kp_ui_web_text(ui, "Cancel upgrade?", "Отменить улучшение?");
++	case 0x47c3e0: return kp_ui_web_text(ui, "Cancel nuclear missile production?", "Отменить производство ядерной ракеты?");
++	case 0x47c4c0: return kp_ui_web_text(ui, "Cancel construction?", "Отменить строительство?");
++	case 0x47c4d0: return kp_ui_web_text(ui, "Cancel morph?", "Отменить мутацию?");
++	case 0x47c770: return kp_ui_web_text(ui, "Cancel production?", "Отменить производство?");
+ 	default: return NULL;
+ 	}
+ }
+@@ -110,7 +110,7 @@ int kp_ui_card_is_cancel(const KpUi *ui, const KpUiControl *c)
+ 	switch (kp_le_u32(r + 8)) {
+ 	case 0x4a04b0: case 0x4a04c0: return 1; /* targeting and placement */
+ 	case 0x4a11e0: return kp_le_u16(r + 14) == KP_UI_SET_NONE; /* the build menu's return */
+-	default: return cancel_prompt(kp_le_u32(r + 8)) != NULL;
++	default: return cancel_prompt(ui, kp_le_u32(r + 8)) != NULL;
+ 	}
+ }
+ 
+@@ -804,7 +804,7 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+ 			rec = record_of(ui, c);
+ 			if (!rec) return 1;
+ 			uint32_t action = kp_le_u32(rec + 8);
+-			const char *cancel = cancel_prompt(action);
++			const char *cancel = cancel_prompt(ui, action);
+ 			KpUiCard *k = cc(ui);
+ 			if (ui->single_slot && cancel) {
+ 				inspect_command(ui, c);
+diff --git a/native/kp_core/src/ui/kp_ui_gamemenu.c b/native/kp_core/src/ui/kp_ui_gamemenu.c
+index e5b5a60..7e1c9f4 100644
+--- a/native/kp_core/src/ui/kp_ui_gamemenu.c
++++ b/native/kp_core/src/ui/kp_ui_gamemenu.c
+@@ -201,10 +201,10 @@ static void phone_game_menu(KpUi *ui, int32_t dialog)
+ 	hide(ui, dialog, ID_RESUME);
+ 	if (restart >= 0) kp_ui_show_control(ui, restart);
+ 	hide(ui, dialog, -1);
+-	pause_button(ui, dialog, 3, 20, 36, 224, 44, "oOptions");
+-	pause_button(ui, dialog, 5, 20, 90, 224, 44, "jMission Objectives");
+-	pause_button(ui, dialog, ID_PAUSE, 20, 144, 107, 44, "rRestart");
+-	pause_button(ui, dialog, 6, 137, 144, 107, 44, "mMain Menu");
++	pause_button(ui, dialog, 3, 20, 36, 224, 44, kp_ui_web_text(ui, "oOptions", "oОпции"));
++	pause_button(ui, dialog, 5, 20, 90, 224, 44, kp_ui_web_text(ui, "jMission Objectives", "jЦели миссии"));
++	pause_button(ui, dialog, ID_PAUSE, 20, 144, 107, 44, kp_ui_web_text(ui, "rRestart", "rЗаново"));
++	pause_button(ui, dialog, 6, 137, 144, 107, 44, kp_ui_web_text(ui, "mMain Menu", "mГлавное меню"));
+ 	pause_button(ui, dialog, ID_CANCEL, 220, 5, 35, 28, "\x1b" "×");
+ 	if (close >= 0) ui->controls[close].draw = kp_ui_draw_external_close;
+ }
+@@ -217,8 +217,8 @@ static void phone_confirmation(KpUi *ui, int32_t dialog, const char *const lines
+ 		pause_rect(&ui->controls[k], 12, (int16_t)(24 + i * 27), 240, 24);
+ 		kp_ui_set_control_text(ui, k, (const uint8_t *)lines[i++]);
+ 	}
+-	pause_button(ui, dialog, ID_OK, 20, 120, 107, 44, "yYes");
+-	pause_button(ui, dialog, ID_CANCEL, 137, 120, 107, 44, "nNo");
++	pause_button(ui, dialog, ID_OK, 20, 120, 107, 44, kp_ui_web_text(ui, "yYes", "yДа"));
++	pause_button(ui, dialog, ID_CANCEL, 137, 120, 107, 44, kp_ui_web_text(ui, "nNo", "nНет"));
+ }
+ 
+ static void init_menu(KpUi *ui, int32_t dialog)
+@@ -240,16 +240,20 @@ static void init_menu(KpUi *ui, int32_t dialog)
+ 	if (ui->single_slot && handler_of(ui) == game_menu_handler) phone_game_menu(ui, dialog);
+ 	if (ui->single_slot && handler_of(ui) == quit_handler) {
+ 		int32_t cancel = kp_ui_find_control(ui, dialog, ID_CANCEL);
+-		if (cancel >= 0) kp_ui_set_control_text(ui, cancel, (const uint8_t *)"\x1b" "Cancel");
++		if (cancel >= 0) kp_ui_set_control_text(ui, cancel, (const uint8_t *)kp_ui_web_text(ui, "\x1b" "Cancel", "\x1b" "Отмена"));
+ 	}
+ 	if (ui->single_slot && handler_of(ui) == restart_handler) {
+ 		static const char *const saved[] = { "Restart this mission?", "Your save will", "be overwritten." };
+ 		static const char *const fresh[] = { "Restart this mission?", "Start over from", "the beginning." };
+-		phone_confirmation(ui, dialog, ui->slot_available ? saved : fresh);
++		static const char *const ru_saved[] = { "Начать миссию заново?", "Предыдущее сохранение", "будет перезаписано." };
++		static const char *const ru_fresh[] = { "Начать миссию заново?", "Прогресс миссии", "будет сброшен." };
++		phone_confirmation(ui, dialog, kp_ui_web_russian(ui) ? (ui->slot_available ? ru_saved : ru_fresh)
++			: (ui->slot_available ? saved : fresh));
+ 	}
+ 	if (ui->single_slot && handler_of(ui) == quit_mission_handler) {
+ 		static const char *const labels[] = { "Return to Main Menu?", "Your current progress", "will be saved." };
+-		phone_confirmation(ui, dialog, labels);
++		static const char *const ru[] = { "Выйти в главное меню?", "Текущий прогресс", "будет сохранён." };
++		phone_confirmation(ui, dialog, kp_ui_web_russian(ui) ? ru : labels);
+ 	}
+ 	if (handler_of(ui) == quit_mission_handler) hide(ui, dialog, ID_OBSERVER);
+ 	if (handler_of(ui) == options_menu_handler) {
+diff --git a/native/kp_core/src/ui/kp_ui_lines.c b/native/kp_core/src/ui/kp_ui_lines.c
+index f0fb596..ef68796 100644
+--- a/native/kp_core/src/ui/kp_ui_lines.c
++++ b/native/kp_core/src/ui/kp_ui_lines.c
+@@ -190,31 +190,46 @@ static void follow_columns(KpUi *ui)
+ }
+ 
+ /* These instructions are strings in the campaign maps, not entries in the tips table. */
+-static const uint8_t *touch_mission_hint(const uint8_t *text)
++static const uint8_t *touch_mission_hint(const KpUi *ui, const uint8_t *text)
+ {
+-	static const struct { const char *original, *touch; } hints[] = {
++	static const struct { const char *original, *touch, *ru_match, *ru_touch; } hints[] = {
+ 		{ "You can select multiple units by clicking",
+ 		  "TIP\nTap twice and drag on the second touch to draw a selection box.\n"
+-		  "Double-tap an already selected unit to select nearby units of the same type." },
++		  "Double-tap an already selected unit to select nearby units of the same type.",
++		  "щелкнув рядом с ними",
++		  "СОВЕТ\nДважды коснитесь поля боя и тяните палец после второго касания, чтобы выделить бойцов рамкой.\nДважды коснитесь уже выделенного бойца, чтобы выбрать ближайших бойцов того же типа." },
+ 		{ "Select a unit and right-click on",
+ 		  "TIP\nSelect a unit, then double-tap a Shield Battery to recharge its shields.\n"
+-		  "Or select the battery, tap Recharge Shields and choose an area." },
++		  "Or select the battery, tap Recharge Shields and choose an area.",
++		  "ПКМ по батарее щитов",
++		  "СОВЕТ\nВыделите бойца и дважды коснитесь батареи щитов, чтобы зарядить его щиты.\nМожно также выбрать батарею и указать цель для перезарядки." },
+ 		{ "Carrier and click",
+-		  "TIP\nCarriers need Interceptors to attack. Select a Carrier and tap Build Interceptor to add more." },
++		  "TIP\nCarriers need Interceptors to attack. Select a Carrier and tap Build Interceptor to add more.",
++		  "Создать перехватчик",
++		  "СОВЕТ\nАвианосцам нужны перехватчики. Чтобы пополнить их запас, выберите авианосец и нажмите кнопку производства перехватчиков." },
+ 		{ "Click on the Build Structure button",
+ 		  "Select an SCV. Tap the basic construction button, then tap Supply Depot. "
+-		  "Tap a spot on the ground and confirm with Place." },
++		  "Tap a spot on the ground and confirm with Place.",
++		  "Возвести строение",
++		  "Выделите КСМ, откройте базовое строительство и выберите хранилище. Коснитесь нужного места и подтвердите постройку." },
+ 		{ "Click on the Build SCV button",
+-		  "Select the Command Center and tap Build SCV." },
++		  "Select the Command Center and tap Build SCV.",
++		  "Нажмите кнопку «Построить КСМ»",
++		  "Выберите командный центр и нажмите кнопку производства КСМ." },
+ 		{ "You can click with the Right Mouse",
+ 		  "TIP\nSelect a unit, then double-tap an enemy to attack or a mineral patch to gather.\n"
+-		  "To move to empty ground, tap Move and then tap the destination." },
++		  "To move to empty ground, tap Move and then tap the destination.",
++		  "команды с помощью правой кнопки мыши",
++		  "СОВЕТ\nВыделите бойца и дважды коснитесь врага, чтобы атаковать, или минералов, чтобы начать добычу.\nДва касания пустого места отдают приказ двигаться." },
+ 		{ "After receiving a transmission, you can use",
+-		  "TIP\nTap the minimap to jump to a different part of the battlefield." },
++		  "TIP\nTap the minimap to jump to a different part of the battlefield.",
++		  "Получив входящее сообщение",
++		  "СОВЕТ\nКоснитесь мини-карты, чтобы перейти в другую часть поля боя." },
+ 	};
+ 	if (!text) return NULL;
+ 	for (size_t i = 0; i < sizeof hints / sizeof *hints; i++) {
+-		if (strstr((const char *)text, hints[i].original)) return (const uint8_t *)hints[i].touch;
++		if (strstr((const char *)text, hints[i].original) || strstr((const char *)text, hints[i].ru_match))
++			return (const uint8_t *)kp_ui_web_text(ui, hints[i].touch, hints[i].ru_touch);
+ 	}
+ 	return text;
+ }
+@@ -443,7 +458,7 @@ void kp_ui_game_event(KpUi *ui, int64_t kind, int64_t a, int64_t b, int64_t c, c
+ 	case KP_EVENT_TRIGGER_TEXT: /* Display Text 0x4b6300, Transmission 0x4b60e0: with subtitles or the action's flag */
+ 		if (ui->game != NULL && ((ui->options & KP_UI_OPTION_SUBTITLES) || c)) {
+ 			const uint8_t *message = (const uint8_t *)kp_map_string(ui->game, a);
+-			if (ui->single_slot) message = touch_mission_hint(message);
++			if (ui->single_slot) message = touch_mission_hint(ui, message);
+ 			kp_ui_lines_add(ui, message, TRIGGER_COLOUR, ui->now + (uint32_t)b, 1);
+ 		}
+ 		break;
+diff --git a/native/kp_core/src/ui/kp_ui_menus.c b/native/kp_core/src/ui/kp_ui_menus.c
+index a102bd4..2bff109 100644
+--- a/native/kp_core/src/ui/kp_ui_menus.c
++++ b/native/kp_core/src/ui/kp_ui_menus.c
+@@ -844,6 +844,25 @@ static void hide_unsupported_labels(KpUi *ui, int32_t dialog, const int16_t *ids
+ 	}
+ }
+ 
++int kp_ui_web_russian(const KpUi *ui)
++{
++	const KpUiLanguages *l = &ui->menus.languages;
++	return ui->single_slot && l->text >= 0 && l->text < l->count && !strcmp(l->list[l->text].id, "ruRU");
++}
++
++const char *kp_ui_web_text(const KpUi *ui, const char *english, const char *russian)
++{
++	return kp_ui_web_russian(ui) ? russian : english;
++}
++
++static int launcher_language(const KpUiLanguages *l, const char *locale)
++{
++	int i;
++	for (i = 0; i < l->count; i++)
++		if (l->list[i].text && !strcmp(l->list[i].id, locale)) return i;
++	return -1;
++}
++
+ #include "kp_ui_web_continue.h"
+ 
+ /* The main dialog's live animations keep their native controls, even while
+@@ -854,23 +873,41 @@ static void launcher_panel(KpUi *ui, int32_t dialog, int panel)
+ 	static const char *const LABELS[][6] = {
+ 		[KP_UI_LAUNCHER_HOME] = { "Continue", "Campaign", "Random Map", "Options" },
+ 		[KP_UI_LAUNCHER_CAMPAIGN] = { NULL, "StarCraft", "Brood War", "Back" },
+-		[KP_UI_LAUNCHER_OPTIONS] = { NULL, "Sound", "History", "Game Files", "Back" },
++		[KP_UI_LAUNCHER_OPTIONS] = { NULL, "Sound", "Language", "History", "Game Files", "Back" },
+ 		[KP_UI_LAUNCHER_HISTORY] = { NULL, "View StarCraft Intro", "View Brood War Intro",
+ 			"Blizzard Logo", "Show Credits", "Back" },
+ 		[KP_UI_LAUNCHER_FILES] = { "Export Save", "Import Save", "Update Game",
+-			"Replace Game ZIP", "Source Code", "Back" }
++			"Replace Game ZIP", "Source Code", "Back" },
++		[KP_UI_LAUNCHER_LANGUAGE] = { NULL, "English", "Русский", "Back" }
++	};
++	static const char *const RUSSIAN[][6] = {
++		[KP_UI_LAUNCHER_HOME] = { "Продолжить", "Кампания", "Случайная карта", "Опции" },
++		[KP_UI_LAUNCHER_CAMPAIGN] = { NULL, "StarCraft", "Brood War", "Назад" },
++		[KP_UI_LAUNCHER_OPTIONS] = { NULL, "Звук", "Язык", "История", "Файлы игры", "Назад" },
++		[KP_UI_LAUNCHER_HISTORY] = { NULL, "Вступление StarCraft", "Вступление Brood War",
++			"Заставка Blizzard", "Титры", "Назад" },
++		[KP_UI_LAUNCHER_FILES] = { "Экспорт сохранения", "Импорт сохранения", "Обновить игру",
++			"Заменить ZIP игры", "Исходный код", "Назад" },
++		[KP_UI_LAUNCHER_LANGUAGE] = { NULL, "English", "Русский", "Назад" }
+ 	};
++	const KpUiLanguages *l = &mn(ui)->languages;
+ 	int k;
+ 	ui->launcher_panel = (uint8_t)panel;
+ 	for (k = 0; k < (int)(sizeof IDS / sizeof IDS[0]); k++) {
+ 		int32_t c = kp_ui_find_control(ui, dialog, IDS[k]);
+-		const char *label = LABELS[panel][k];
++		const char *label = kp_ui_web_text(ui, LABELS[panel][k], RUSSIAN[panel][k]);
++		int enabled = 1;
+ 		if (c < 0) continue;
++		if (panel == KP_UI_LAUNCHER_LANGUAGE && IDS[k] == 4) {
++			int ru = launcher_language(l, "ruRU");
++			enabled = ru >= 0;
++			if (enabled && !l->list[ru].speech) label = "Русский (текст)";
++		}
+ 		if (panel == KP_UI_LAUNCHER_HOME && IDS[k] == 2 && !ui->slot_available) label = NULL;
+ 		if (panel == KP_UI_LAUNCHER_HISTORY && k >= 1 && k <= KP_UI_LAUNCHER_MOVIE_COUNT &&
+ 			!(ui->launcher_movies & (1u << (k - 1)))) label = NULL;
+ 		kp_ui_set_control_text(ui, c, (const uint8_t *)label);
+-		kp_ui_set_enabled(ui, c, label != NULL);
++		kp_ui_set_enabled(ui, c, enabled && label != NULL);
+ 	}
+ 	kp_ui_mark_dirty(ui, dialog);
+ }
+@@ -886,7 +923,8 @@ static int launcher_button(KpUi *ui, int32_t dialog, int result)
+ 		if (result == 5) target = KP_UI_LAUNCHER_OPTIONS;
+ 		if (result == 4) {
+ 			if (!ui->maps_available) {
+-				ok_popup(ui, (const uint8_t *)"No maps found. Import a game ZIP with a Maps folder.", NULL);
++				ok_popup(ui, (const uint8_t *)kp_ui_web_text(ui, "No maps found. Import a game ZIP with a Maps folder.",
++					"Карты не найдены. Импортируйте ZIP игры с папкой Maps."), NULL);
+ 				return 1;
+ 			}
+ 			m->expansion = 1;
+@@ -907,9 +945,25 @@ static int launcher_button(KpUi *ui, int32_t dialog, int result)
+ 		break;
+ 	case KP_UI_LAUNCHER_OPTIONS:
+ 		if (result == 3) kp_ui_options_dialog(ui, KP_UI_OPTIONS_SOUND);
+-		if (result == 4) target = KP_UI_LAUNCHER_HISTORY;
+-		if (result == 5) target = KP_UI_LAUNCHER_FILES;
+-		if (result == 8) target = KP_UI_LAUNCHER_HOME;
++		if (result == 4) target = KP_UI_LAUNCHER_LANGUAGE;
++		if (result == 5) target = KP_UI_LAUNCHER_HISTORY;
++		if (result == 8) target = KP_UI_LAUNCHER_FILES;
++		if (result == 9) target = KP_UI_LAUNCHER_HOME;
++		break;
++	case KP_UI_LAUNCHER_LANGUAGE:
++		if (result == 5) target = KP_UI_LAUNCHER_OPTIONS;
++		if (result == 3 || result == 4) {
++			KpUiLanguages *l = &m->languages;
++			int at = launcher_language(l, result == 3 ? "enUS" : "ruRU");
++			if (at >= 0) {
++				l->chosen_text = at;
++				l->chosen_speech = l->list[at].speech ? at : launcher_language(l, "enUS");
++				if (l->text != l->chosen_text || l->speech != l->chosen_speech) {
++					ui->result = R_LANGUAGE;
++					kp_ui_glue_slide_out(ui, dialog);
++				}
++			}
++		}
+ 		break;
+ 	case KP_UI_LAUNCHER_HISTORY:
+ 		if (result == 9) target = KP_UI_LAUNCHER_OPTIONS;
+@@ -1831,7 +1885,7 @@ static void history_start(KpUi *ui, int32_t r)
+ static void overwrite_popup(KpUi *ui, KpUiModalDone done)
+ {
+ 	char text[KP_UI_POPUP_TEXT];
+-	snprintf(text, sizeof text, "Start a new game?\n\nThe new game will overwrite this save:\n%s",
++	snprintf(text, sizeof text, kp_ui_web_text(ui, "Start a new game?\n\nThe new game will overwrite this save:\n%s", "Начать новую игру?\n\nПредыдущее сохранение будет перезаписано:\n%s"),
+ 		ui->launcher_save_caption);
+ 	ok_cancel_popup(ui, (const uint8_t *)text, done);
+ }
+@@ -1856,15 +1910,15 @@ static void history_done(KpUi *ui, int32_t result)
+ 	table = campaign_table(ui, m->expansion, m->race, &count);
+ 	if (!table || m->history_row < 0 || m->history_row >= count) return;
+ 	name = (const char *)kp_ui_tbl(ui, KP_UI_GLUHIST, row16(table + 8 * m->history_row, 0));
+-	snprintf(text, sizeof text, "Start this mission?\n\n%s%s%s", name,
+-		ui->slot_available ? "\n\nThe game will overwrite this save:\n" : "",
++	snprintf(text, sizeof text, kp_ui_web_text(ui, "Start this mission?\n\n%s%s%s", "Начать эту миссию?\n\n%s%s%s"), name,
++		ui->slot_available ? kp_ui_web_text(ui, "\n\nThe game will overwrite this save:\n", "\n\nПредыдущее сохранение будет перезаписано:\n") : "",
+ 		ui->slot_available ? ui->launcher_save_caption : "");
+ 	ok_cancel_popup(ui, (const uint8_t *)text, history_overwrite_done);
+ 	if (m->popup >= 0) {
+ 		int32_t yes = kp_ui_find_control(ui, m->popup, R_OK);
+ 		int32_t no = kp_ui_find_control(ui, m->popup, R_CANCEL);
+-		if (yes >= 0) kp_ui_set_control_text(ui, yes, (const uint8_t *)"yYes");
+-		if (no >= 0) kp_ui_set_control_text(ui, no, (const uint8_t *)"nNo");
++		if (yes >= 0) kp_ui_set_control_text(ui, yes, (const uint8_t *)kp_ui_web_text(ui, "yYes", "yДа"));
++		if (no >= 0) kp_ui_set_control_text(ui, no, (const uint8_t *)kp_ui_web_text(ui, "nNo", "nНет"));
+ 	}
+ }
+ 
+@@ -2720,7 +2774,7 @@ static void on_type_selected(KpUi *ui, int32_t list)
+ }
+ 
+ /* FillGameTypeList 0x456910: the templates of subtype 1 the player may choose (AddGameTypeItem 0x456990, the name
+- * and the type), the registry's "Custom Type" chosen (multiplayer's "Game Type"; RestoreGameTypeSelection 0x454d40),
++ * and the type), the registry's "Custom Type" chosen (multiplayer's kp_ui_web_text(ui, "Game Type", "Тип игры"); RestoreGameTypeSelection 0x454d40),
+  * else offline the last melee template from the bottom; an empty list disabled. */
+ static void fill_types(KpUi *ui, int32_t list)
+ {
+@@ -3500,12 +3554,12 @@ int kp_ui_menus_random_draw(KpUi *ui, int x, int y, int w, int h)
+ 	const uint8_t *title = m->map_title;
+ 	if (!web_random_active(ui)) return 0;
+ 	count = kp_ui_list_count(ui, m->map_list);
+-	if (!count) title = (const uint8_t *)"No maps available";
++	if (!count) title = (const uint8_t *)kp_ui_web_text(ui, "No maps available", "Нет доступных карт");
+ 	if (random_map_kind(m, selected) && m->entries[selected].loaded && !m->entries[selected].status) {
+ 		const KpUiMapEntry *e = &m->entries[selected];
+ 		const char *tileset = e->tileset < TILESETS
+ 			? (const char *)kp_ui_tbl(ui, KP_UI_GLUALL, STR_TILESET_FIRST + e->tileset) : "";
+-		snprintf(facts, sizeof facts, "%u players  ·  %u × %u%s%s", e->players, e->width, e->height,
++		snprintf(facts, sizeof facts, kp_ui_web_text(ui, "%u players  ·  %u × %u%s%s", "Игроков: %u  ·  %u × %u%s%s"), e->players, e->width, e->height,
+ 			*tileset ? "  ·  " : "", tileset);
+ 	}
+ 	for (int i = 0; i < m->entry_count; i++) maps += random_map_kind(m, i);
+@@ -3518,16 +3572,16 @@ int kp_ui_menus_random_draw(KpUi *ui, int x, int y, int w, int h)
+ 				!random_map_kind(m, (int)kp_ui_list_data(ui, m->map_list, i)));
+ 		web_random_selection();
+ 	}
+-	random_field(ui, ID_GAME_TYPE, "Game Type");
++	random_field(ui, ID_GAME_TYPE, kp_ui_web_text(ui, "Game Type", "Тип игры"));
+ 	subtype = kp_ui_find_control(ui, m->create_dialog, ID_SUBTYPE_LABEL);
+ 	if (subtype >= 0 && ui->controls[subtype].text)
+ 		random_field(ui, ID_SUBTYPE, (const char *)ui->controls[subtype].text);
+-	random_field(ui, ID_LOCAL_RACE, "Your Race");
++	random_field(ui, ID_LOCAL_RACE, kp_ui_web_text(ui, "Your Race", "Ваша раса"));
+ 	for (int16_t n = ID_FIRST_SLOT; n <= ID_LAST_SLOT; n++) {
+ 		char name[32];
+-		snprintf(name, sizeof name, "Opponent %d", n - ID_FIRST_SLOT + 1);
++		snprintf(name, sizeof name, kp_ui_web_text(ui, "Opponent %d", "Противник %d"), n - ID_FIRST_SLOT + 1);
+ 		random_field(ui, n, name);
+-		snprintf(name, sizeof name, "Opponent %d Race", n - ID_FIRST_SLOT + 1);
++		snprintf(name, sizeof name, kp_ui_web_text(ui, "Opponent %d Race", "Раса противника %d"), n - ID_FIRST_SLOT + 1);
+ 		random_field(ui, (int16_t)(n + RACE_LIST_OFFSET), name);
+ 	}
+ 	return 1;
+diff --git a/native/kp_core/src/ui/kp_ui_options.c b/native/kp_core/src/ui/kp_ui_options.c
+index 1202c18..ffd0dab 100644
+--- a/native/kp_core/src/ui/kp_ui_options.c
++++ b/native/kp_core/src/ui/kp_ui_options.c
+@@ -604,6 +604,50 @@ static const char *const TOUCH_TIPS[TIPS_EXPANSION + 1] = {
+ 	[87] = "Select two Dark Templars and tap Dark Archon Meld. Dark Archons can take control of enemy units with Mind Control.",
+ };
+ 
++static const char *const TOUCH_TIPS_RU[TIPS_EXPANSION + 1] = {
++	[1] = "Коснитесь бойца, чтобы выделить его. Коснитесь пустого места, чтобы снять выделение.",
++	[2] = "Выделите бойца и дважды коснитесь врага, чтобы атаковать. Выделите рабочего и дважды коснитесь залежи минералов, чтобы начать добычу.",
++	[3] = "Разведите два пальца, чтобы приблизить карту. Сведите их, чтобы отдалить.",
++	[5] = "Коснитесь кнопки команды, чтобы увидеть её название и стоимость.",
++	[6] = "Чтобы начать миссию заново, откройте меню и выберите «Заново».",
++	[8] = "Выделите пехоту терранов и дважды коснитесь бункера. Из укрытия пехота сможет вести огонь.",
++	[10] = "Чтобы поставить в очередь до пяти бойцов, выберите здание и нажмите кнопку подготовки каждого бойца.",
++	[15] = "Чтобы снять бойца с производства, коснитесь его значка в очереди.",
++	[16] = "Коснитесь мини-карты, чтобы перейти в другую часть поля боя.",
++	[17] = "Транспортники терранов строятся на космопорте. Выделите бойцов и дважды коснитесь транспортника, чтобы погрузить их.",
++	[18] = "Проведите одним пальцем по полю боя, чтобы переместить камеру.",
++	[20] = "Многие здания терранов умеют летать. Отдайте команду взлёта, а для посадки выберите место.",
++	[22] = "Громкость музыки и эффектов можно изменить в опциях игрового меню.",
++	[24] = "В опциях игрового меню можно выбрать одну из трёх скоростей игры.",
++	[25] = "Скорость можно изменить прямо в миссии. Медленный режим даёт больше времени на обдумывание приказов.",
++	[27] = "Чтобы выбрать одного бойца из группы, коснитесь его значка на панели информации.",
++	[31] = "Отдайте приказ высадить всех и коснитесь нужного места. Для высадки одного бойца коснитесь его значка.",
++	[34] = "Проведите по мини-карте, чтобы быстро переместить камеру.",
++	[36] = "Чтобы добавить бойца в выделенную группу, дважды коснитесь этого бойца.",
++	[37] = "Игра автоматически сохраняет прогресс. Чтобы вернуться, выберите «Продолжить» в главном меню.",
++	[38] = "Улучшите надзирателей в логове или улье. Для погрузки выделите бойцов и дважды коснитесь улучшенного надзирателя.",
++	[39] = "Чтобы сыграть вне кампании, выберите «Случайная карта» в главном меню.",
++	[40] = "В опциях можно выбрать, показывать ли подсказки в начале миссий.",
++	[42] = "Дважды коснитесь поля боя и после второго касания потяните палец, чтобы выделить группу рамкой.",
++	[49] = "При размещении здания коснитесь места и подтвердите постройку. Для выхода нажмите кнопку отмены.",
++	[55] = "Громкость музыки и эффектов регулируется отдельно в опциях.",
++	[57] = "Чтобы выйти с сохранением прогресса, выберите «Главное меню» в меню миссии.",
++	[61] = "Прямоугольник на мини-карте обозначает видимую часть поля боя.",
++	[62] = "Чтобы пополнить запас скарабеев, выберите разорителя и нажмите кнопку производства скарабея.",
++	[65] = "Дважды коснитесь уже выделенного бойца, чтобы выбрать ближайших бойцов того же типа.",
++	[67] = "Дважды коснитесь нужного места, чтобы отправить туда выделенных бойцов.",
++	[68] = "Выделите двух высших тамплиеров и отдайте приказ объединиться в архонта.",
++	[69] = "Коснитесь портрета выделенного бойца, чтобы переместить к нему камеру.",
++	[71] = "Выделите несколько бойцов, чтобы отдать им общий приказ.",
++	[73] = "Коснитесь мини-карты, чтобы осмотреть другую часть поля боя, сохранив выделение.",
++	[74] = "Выберите авианосец и пополните запас перехватчиков через кнопку их производства.",
++	[75] = "Коснитесь пустого места, чтобы снять текущее выделение.",
++	[79] = "Чтобы отменить команду или размещение здания, используйте кнопку в правом нижнем углу.",
++	[81] = "Выделите войска, нажмите «Атаковать» и укажите место назначения. По пути отряд будет атаковать врагов.",
++	[85] = "Отдайте бойцам приказ «Удерживать позицию», чтобы они оставались на месте и атаковали врагов в радиусе действия.",
++	[87] = "Объедините двух тёмных тамплиеров в тёмного архонта. Он может брать бойцов противника под контроль.",
++};
++
+ static void show_tip(KpUi *ui, int32_t dialog, int step)
+ {
+ 	/* ShowTip 0x4b5000: the next or previous tip, wrapping; the larger font when it fits */
+@@ -615,7 +659,8 @@ static void show_tip(KpUi *ui, int32_t dialog, int step)
+ 	else if (ui->tip_index == 0) ui->tip_index = last;
+ 	if (t < 0) return;
+ 	c = &ui->controls[t];
+-	const char *touch_tip = ui->single_slot ? TOUCH_TIPS[ui->tip_index] : NULL;
++	const char *const *tips = kp_ui_web_russian(ui) ? TOUCH_TIPS_RU : TOUCH_TIPS;
++	const char *touch_tip = ui->single_slot ? tips[ui->tip_index] : NULL;
+ 	c->text = touch_tip ? (const uint8_t *)touch_tip : kp_ui_tbl(ui, KP_UI_TIPS, ui->tip_index);
+ 	(void)kp_ui_text_select_font(&ui->text, ui->fonts[FONT_SLOT_TIP], ui->font_sizes[FONT_SLOT_TIP]);
+ 	width = c->text != NULL ? (uint16_t)kp_ui_text_width(&ui->text, c->text) : 0;
+@@ -741,6 +786,7 @@ static int phone_tips_check(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+ static void phone_settings_radio(KpUi *ui, int32_t dialog)
+ {
+ 	static const char *const labels[] = { "lSlow", "mMedium", "fFast" };
++	static const char *const ru[] = { "lМедл.", "mСредне", "fБыстро" };
+ 	uint32_t speed = ui->game != NULL ? (uint32_t)kp_scalar(ui->game, KP_SPEED) : PHONE_SPEED[0];
+ 	for (int16_t i = 0; i < 3; i++) {
+ 		int32_t index = kp_ui_find_control(ui, dialog, (int16_t)(ID_PHONE_SPEED_FIRST + i));
+@@ -750,7 +796,7 @@ static void phone_settings_radio(KpUi *ui, int32_t dialog)
+ 		c->type = 3;
+ 		c->draw = kp_ui_type_draw(3);
+ 		c->interact = phone_speed_button;
+-		c->text = (const uint8_t *)labels[i];
++		c->text = (const uint8_t *)kp_ui_web_text(ui, labels[i], ru[i]);
+ 		/* A legacy save can hold an intermediate speed. Keep it until the player picks a mode. */
+ 		c->words36[0] = (uint16_t)(speed == PHONE_SPEED[i]);
+ 		pause_rect(c, (int16_t)(15 + i * 81), 206, 76, 34);
+@@ -761,22 +807,22 @@ static void phone_settings_layout(KpUi *ui, int32_t dialog)
+ {
+ 	pause_place(ui, dialog, ID_MUSIC, 27, 63, 210, 27, NULL);
+ 	pause_place(ui, dialog, ID_EFFECTS, 27, 115, 210, 28, NULL);
+-	pause_place(ui, dialog, 3, 20, 147, 224, 33, "tShow Tips at Startup");
++	pause_place(ui, dialog, 3, 20, 147, 224, 33, kp_ui_web_text(ui, "tShow Tips at Startup", "tПодсказки в начале"));
+ 	live_settings_close_button(ui, dialog);
+ 	for (int32_t n = ui->controls[dialog].child; n >= 0; n = ui->controls[n].next) {
+ 		KpUiControl *c = &ui->controls[n];
+ 		if (c->id != -1) continue;
+ 		switch (c->top) {
+-		case 8: c->text = (const uint8_t *)"Options"; break;
++		case 8: c->text = (const uint8_t *)kp_ui_web_text(ui, "Options", "Опции"); break;
+ 		case 36: pause_rect(c, 20, 42, 225, 17); break;
+ 		case 90:
+ 			pause_rect(c, 20, 94, 225, 17);
+-			c->text = (const uint8_t *)"Effects Volume";
++			c->text = (const uint8_t *)kp_ui_web_text(ui, "Effects Volume", "Громкость эффектов");
+ 			break;
+ 		case 68:
+ 			if (c->type == 9) {
+ 				pause_rect(c, 20, 185, 225, 17);
+-				c->text = (const uint8_t *)"Game Speed";
++				c->text = (const uint8_t *)kp_ui_web_text(ui, "Game Speed", "Скорость игры");
+ 				break;
+ 			}
+ 			/* fall through */
+diff --git a/native/kp_core/src/ui/kp_ui_status.c b/native/kp_core/src/ui/kp_ui_status.c
+index 9bdf7d1..7f06757 100644
+--- a/native/kp_core/src/ui/kp_ui_status.c
++++ b/native/kp_core/src/ui/kp_ui_status.c
+@@ -1618,7 +1618,7 @@ static void status_tooltip(KpUi *ui, int32_t k)
+ 		format_s(buf, TOOLTIP_TEXT, stat_txt(ui, S_UNLOAD), c->slot.unit ? unit_name(ui, c->slot.unit) : NULL);
+ 		tooltip_at(ui, c, (const uint8_t *)buf);
+ 	} else if (c->id >= C_BOX_FIRST && c->id <= C_BOX_LAST) {
+-		tooltip_at(ui, c, ui->single_slot ? (const uint8_t *)"Tap to select this unit" : stat_txt(ui, S_SELECT));
++		tooltip_at(ui, c, ui->single_slot ? (const uint8_t *)kp_ui_web_text(ui, "Tap to select this unit", "Коснитесь, чтобы выделить бойца") : stat_txt(ui, S_SELECT));
+ 	} else {
+ 		kp_ui_tooltip_hide(ui);
+ 	}
+@@ -1724,9 +1724,9 @@ static void confirm_slot_cancel(KpUi *ui, KpUiControl *c)
+ 	int64_t unit = status_unit(ui);
+ 	const char *text;
+ 	if (k->confirm_pending || !unit || game(ui)->w->replay || (c->flags & KP_UI_DISABLED)) return;
+-	if (c->id == C_RESEARCH) text = ui->status.mode == M_UPGRADE ? "Cancel upgrade?" : "Cancel research?";
+-	else if (c->id == C_ADDON) text = ui->status.mode == M_MORPH ? "Cancel morph?" : "Cancel add-on construction?";
+-	else if (c->id >= C_QUEUE && c->id <= C_QUEUE + 4) text = "Cancel production?";
++	if (c->id == C_RESEARCH) text = ui->status.mode == M_UPGRADE ? kp_ui_web_text(ui, "Cancel upgrade?", "Отменить улучшение?") : kp_ui_web_text(ui, "Cancel research?", "Отменить исследование?");
++	else if (c->id == C_ADDON) text = ui->status.mode == M_MORPH ? kp_ui_web_text(ui, "Cancel morph?", "Отменить мутацию?") : kp_ui_web_text(ui, "Cancel add-on construction?", "Отменить строительство модуля?");
++	else if (c->id >= C_QUEUE && c->id <= C_QUEUE + 4) text = kp_ui_web_text(ui, "Cancel production?", "Отменить производство?");
+ 	else return;
+ 	kp_ui_card_unarm(ui);
+ 	k->cancel_unit = unit;
+diff --git a/native/kp_core/src/ui/kp_ui_web_continue.h b/native/kp_core/src/ui/kp_ui_web_continue.h
+index 60e80bc..8c872cf 100644
+--- a/native/kp_core/src/ui/kp_ui_web_continue.h
++++ b/native/kp_core/src/ui/kp_ui_web_continue.h
+@@ -14,13 +14,13 @@ static int launcher_continue(KpUi *ui, int32_t owner)
+ 	int ok;
+ 	if (ui->menus.screen != owner || ui->menus.popup >= 0 || !ui->slot_available) return 1;
+ 	if (ui->launcher_save_time[0]) {
+-		snprintf(description, sizeof description, "Continue the game?\n\n%s\nSaved %s",
++		snprintf(description, sizeof description, kp_ui_web_text(ui, "Continue the game?\n\n%s\nSaved %s", "Продолжить игру?\n\n%s\nСохранено %s"),
+ 			ui->launcher_save_caption, ui->launcher_save_time);
+ 	} else {
+-		snprintf(description, sizeof description, "Continue the game?\n\n%s", ui->launcher_save_caption);
++		snprintf(description, sizeof description, kp_ui_web_text(ui, "Continue the game?\n\n%s", "Продолжить игру?\n\n%s"), ui->launcher_save_caption);
+ 	}
+ 	ok_cancel_popup(ui, (const uint8_t *)description, launcher_continue_done);
+ 	if (ui->menus.popup >= 0 && (ok = kp_ui_find_control(ui, ui->menus.popup, R_OK)) >= 0)
+-		kp_ui_set_control_text(ui, ok, (const uint8_t *)"yContinue");
++		kp_ui_set_control_text(ui, ok, (const uint8_t *)kp_ui_web_text(ui, "yContinue", "yПродолжить"));
+ 	return 1;
+ }
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+index dd939bc..acb0337 100644
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -355,6 +355,8 @@ static int phone_web_label(KpUi *ui, const KpUiControl *c, PhoneBox slot, const
+ 	else if (style < 3) {
+ 		if (ui->launcher_panel == KP_UI_LAUNCHER_HOME && c->id == 2 && c->parent == ui->menus.screen)
+ 			style = 10;
++		else if (ui->launcher_panel == KP_UI_LAUNCHER_LANGUAGE && c->parent == ui->menus.screen &&
++			(c->id == (kp_ui_web_russian(ui) ? 4 : 3))) style = 10;
+ 		else if (phone_control_highlight(ui, c)) style = 1;
+ 	}
+ 	return phone_menu_label(text, slot.x, slot.y, slot.w, slot.h, style, scroll);

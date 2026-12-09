@@ -161,6 +161,15 @@ export function createRandomMap(layer, place, cleanText) {
   };
 
   return {
+    setLanguage(russian) {
+      const title = russian ? 'Случайная карта' : 'Random Map';
+      screen.setAttribute('aria-label', title);
+      list.setAttribute('aria-label', russian ? 'Карты' : 'Maps');
+      back.setAttribute('aria-label', russian ? 'Назад' : 'Back');
+      write(heading, title);
+      write(shuffle, russian ? 'Другая карта' : 'Shuffle');
+      write(start, russian ? 'Начать игру' : 'Start Game');
+    },
     reset() {
       visible = false;
     },

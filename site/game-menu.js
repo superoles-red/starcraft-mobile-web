@@ -1,6 +1,7 @@
 import { createRandomMap } from './game-map.js';
 
 const races = ['Zerg', 'Terran', 'Protoss'];
+const russianRaces = ['Зерги', 'Терраны', 'Протоссы'];
 const labelStyles = [
   'button', 'accent', 'disabled', 'body', 'body left', 'body transcript',
   'hud resource', 'hud resource warning', 'hud unit', 'back-arrow',
@@ -61,6 +62,7 @@ export function createGameMenu(canvas) {
 
   let width, height, viewWidth, viewHeight, count, active, campaign, action = 0, buildAction = 0, purchaseAction = 0;
   let tooltipVisible, tooltipKey, tooltipBox;
+  let russian = false;
   const scrollPositions = new Map();
   const resources = new Map();
 
@@ -121,6 +123,16 @@ export function createGameMenu(canvas) {
 
   return {
     randomMap,
+    setLanguage(locale) {
+      russian = locale === 'ruRU';
+      campaign = undefined;
+      tooltipKey = undefined;
+      panel.setAttribute('aria-label', russian ? 'Миссии кампании' : 'Campaign missions');
+      back.setAttribute('aria-label', russian ? 'Назад' : 'Back');
+      placeBuilding.textContent = russian ? 'Построить' : 'Place';
+      cancelBuilding.textContent = russian ? 'Отмена' : 'Cancel';
+      randomMap.setLanguage(russian);
+    },
     purchase(text, costs, cancel) {
       if (!text) {
         if (purchaseDialog.open) purchaseDialog.close();
@@ -130,8 +142,8 @@ export function createGameMenu(canvas) {
       if (!purchaseDialog.open) {
         purchaseTitle.textContent = plainText(text).split('\n')[0];
         showCosts(purchaseCost, costs);
-        buy.textContent = cancel ? 'Yes' : 'Buy';
-        cancelPurchase.textContent = cancel ? 'Keep' : 'Cancel';
+        buy.textContent = cancel ? (russian ? 'Да' : 'Yes') : (russian ? 'Подтвердить' : 'Buy');
+        cancelPurchase.textContent = cancel ? (russian ? 'Оставить' : 'Keep') : (russian ? 'Отмена' : 'Cancel');
         purchaseDialog.showModal();
       }
       const next = purchaseAction;
@@ -251,7 +263,7 @@ export function createGameMenu(canvas) {
       const key = `${expansion}:${race}`;
       if (key === campaign) return false;
       campaign = key;
-      heading.textContent = `${expansion ? 'Brood War' : 'StarCraft'} · ${races[race]}`;
+      heading.textContent = `${expansion ? 'Brood War' : 'StarCraft'} · ${(russian ? russianRaces : races)[race]}`;
       list.replaceChildren();
       return true;
     },
@@ -262,7 +274,10 @@ export function createGameMenu(canvas) {
       const button = element('button', 'game-menu-button game-mission', title);
       button.type = 'button';
       button.disabled = locked;
-      if (locked || done) button.append(element('small', 'game-mission-state', locked ? 'Locked' : 'Completed'));
+      if (locked || done) {
+        const state = locked ? (russian ? 'Закрыта' : 'Locked') : (russian ? 'Пройдена' : 'Completed');
+        button.append(element('small', 'game-mission-state', state));
+      }
       button.onclick = () => choose(index + 1);
       list.append(button);
     },
