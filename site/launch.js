@@ -11,6 +11,7 @@ const importProgress = document.getElementById('import-progress');
 const reopen = document.getElementById('reopen');
 const safeAreaProbe = document.getElementById('safe-area');
 const coreName = 'koprulu-core.mpq';
+const uiName = 'starcraft-ui.kpd';
 const packPath = 'generated/repack/';
 const params = new URLSearchParams(location.search);
 const localHost = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
@@ -214,6 +215,17 @@ async function readBytes(path) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
+async function readRemasteredUI(archives) {
+  const pack = archives.find(entry => entry.name === uiName);
+  if (!pack) return {};
+  const end = Math.min(pack.size, 512 * 1024) - 1;
+  const response = await fetch(packPath + uiName, { headers: { Range: 'bytes=0-' + end } });
+  if (response.status !== 206) throw new Error('Не удалось прочитать оформление Remastered.');
+  const head = new Uint8Array(await response.arrayBuffer());
+  if (head.length !== end + 1) throw new Error('Неполный пакет оформления Remastered.');
+  return {head};
+}
+
 function gameMaps() {
   const used = new Set(['launcher.scm', 'launcher.scx']);
   return (library.maps || []).map((map, index) => {
@@ -259,15 +271,17 @@ async function launch(mission = '') {
   if (!probe) throw new Error('Браузер не смог открыть WebGL 2.');
   probe.getExtension('WEBGL_lose_context')?.loseContext();
   const maps = gameMaps();
-  const [core, mapFiles, hudFont] = await Promise.all([
+  const [core, mapFiles, hudFont, remastered] = await Promise.all([
     readBytes(packPath + coreName),
     Promise.all(maps.map(async map => ({ ...map, data: await readBytes(map.path) }))),
     readBytes('./ui/Exo2.ttf'),
+    readRemasteredUI(library.archives),
   ]);
   if (core.length < 32 || core[0] !== 0x4d || core[1] !== 0x50 || core[2] !== 0x51 || core[3] !== 0x1a) {
     throw new Error('Повреждён основной игровой архив.');
   }
-  const sizes = library.archives.filter(e => /^koprulu-(cinematics|hd2?|ui-|portraits)/.test(e.name))
+  const sizes = library.archives.filter(e => /^koprulu-(cinematics|hd2?|ui-|portraits)/.test(e.name) ||
+    e.name === uiName)
     .map(e => packPath + e.name + ' ' + e.size + '\n').join('');
   const args = ['--graphics', 'original', '--font', 'vector', '--vector-size', '1.42'];
   if (matchMedia('(pointer: coarse)').matches) args.push('--frame-cap', '30');
@@ -357,6 +371,7 @@ async function launch(mission = '') {
       fs.mkdirTree('/data/' + packPath);
       fs.mkdirTree('/data/fonts/exo2');
       fs.writeFile('/data/fonts/exo2/Exo2.ttf', hudFont, { canOwn: true });
+      if (remastered.head) fs.writeFile('/data/' + packPath + uiName, remastered.head, { canOwn: true });
       fs.writeFile('/data/' + packPath + coreName, core, { canOwn: true });
       fs.writeFile('/data/generated/web_sizes.txt', sizes);
       if (mapFiles.length) fs.mkdirTree('/data/maps');
@@ -421,8 +436,9 @@ async function openLibrary() {
   if (localHost && !params.has('zip')) {
     const response = await fetch('./private-library.json', {cache: 'no-store'}).catch(() => null);
     if (response?.ok && response.headers.get('content-type')?.includes('application/json')) {
-      const archives = await response.json();
-      if (archives.some(entry => entry.name === coreName)) library = { archives, maps: [] };
+      const data = await response.json();
+      const archives = Array.isArray(data) ? data : data.archives;
+      if (archives?.some(entry => entry.name === coreName)) library = { archives, maps: data.maps || [] };
     }
   }
   if (!library) {

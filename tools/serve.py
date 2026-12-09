@@ -6,14 +6,17 @@ import json
 import re
 import threading
 import webbrowser
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
 SITE = Path(__file__).resolve().parents[1] / "site"
 DEFAULT_PACK = Path.home() / "Documents" / "StarCraft Local Data" / "repack"
-ARCHIVE = re.compile(r"koprulu-[a-z0-9-]+\.mpq")
+ARCHIVE = re.compile(r"(?:koprulu-[a-z0-9-]+\.mpq|starcraft-ui(?:\.kpd|-eurostile(?:-extended)?\.ttf))")
 PREFIX = "/generated/repack/"
+MAP_PREFIX = "/generated/local-maps/"
+MAX_MAP_BYTES = 16 * 1024 * 1024
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".png": "image/png", ".ttf": "font/ttf", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json",
          ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8"}
@@ -32,6 +35,25 @@ def byte_range(header, size):
     return start, end
 
 
+def read_maps(archive_path):
+    maps, bodies = [], {}
+    if not archive_path:
+        return maps, bodies
+    with zipfile.ZipFile(archive_path) as archive:
+        for entry in archive.infolist():
+            path = Path(entry.filename)
+            suffix = path.suffix.lower()
+            if suffix not in (".scm", ".scx") or "maps" not in [p.lower() for p in path.parts[:-1]]:
+                continue
+            if not 32 <= entry.file_size <= MAX_MAP_BYTES:
+                continue
+            # Use a simple local URL even when a map has spaces or punctuation in its name.
+            url = MAP_PREFIX + str(len(maps)) + suffix
+            bodies[url] = archive.read(entry)
+            maps.append({"name": path.name, "path": url.lstrip("/")})
+    return maps, bodies
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.serve(False)
@@ -39,19 +61,33 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.serve(True)
 
+    def serve_bytes(self, data, content_type, send_body):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if send_body:
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+
     def serve(self, send_body):
         path = urlsplit(self.path).path
         if path == "/private-library.json":
-            data = json.dumps([{"name": f.name, "size": f.stat().st_size}
-                               for f in sorted(self.server.pack.glob("koprulu-*.mpq"))
-                               if ARCHIVE.fullmatch(f.name) and f.is_file() and not f.is_symlink()]).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            if send_body:
-                self.wfile.write(data)
+            archives = [{"name": f.name, "size": f.stat().st_size}
+                        for f in sorted(self.server.pack.iterdir())
+                        if ARCHIVE.fullmatch(f.name) and f.is_file() and not f.is_symlink()]
+            self.serve_bytes(json.dumps({"archives": archives, "maps": self.server.maps}).encode(),
+                             "application/json", send_body)
+            return
+        if path.startswith(MAP_PREFIX):
+            data = self.server.map_bodies.get(path)
+            if data is None:
+                return self.send_error(404)
+            self.serve_bytes(data, "application/octet-stream", send_body)
             return
         engine = path == "/engine/koprulu.wasm"
         encoded = False
@@ -115,10 +151,16 @@ def main():
     parser.add_argument("--pack", type=Path, default=DEFAULT_PACK)
     parser.add_argument("--port", type=int, default=8847)
     parser.add_argument("--open", action="store_true")
+    parser.add_argument("--maps-zip", type=Path, help="Local game ZIP to use for Random Map")
     args = parser.parse_args()
     url = f"http://127.0.0.1:{args.port}/"
+    pack = args.pack.expanduser().resolve()
+    sibling = pack.parent / "StarCraft Mobile.zip"
+    archive = args.maps_zip or (sibling if sibling.is_file() else None)
+    maps, bodies = read_maps(archive)
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        server.pack = args.pack.expanduser().resolve()
+        server.pack = pack
+        server.maps, server.map_bodies = maps, bodies
         print(url, flush=True)
         if args.open:
             threading.Timer(.25, lambda: webbrowser.open(url)).start()

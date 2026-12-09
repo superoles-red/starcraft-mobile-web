@@ -5,7 +5,7 @@ const catalogKey = new URL('_offline/library-v1', scope).href;
 const partsRoot = new URL('_offline/sha256/', scope).href;
 const partSize = 1024 * 1024;
 const maxBytes = 1024 * 1024 * 1024;
-const archiveName = /^koprulu-[a-z0-9-]+\.mpq$/;
+const archiveName = /^(?:koprulu-[a-z0-9-]+\.mpq|starcraft-ui(?:\.kpd|-eurostile(?:-extended)?\.ttf))$/;
 const required = ['koprulu-core.mpq', 'koprulu-music.mpq', 'koprulu-terran-tutorial.mpq', 'koprulu-expzerg-bonus.mpq'];
 // The original campaigns contain skipped numbers and alternate branches.
 for (const [campaign, levels] of Object.entries({
@@ -135,6 +135,16 @@ const crcTable = Uint32Array.from({length: 256}, (_, value) => {
 function checkHeader(bytes, entry) {
   const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   // A scenario can have an introductory block. Repacked game archives always start at byte zero.
+  const {name, bytes: size} = entry;
+  if (name === 'starcraft-ui.kpd') {
+    check(bytes.length >= 128 && u32(header, 0) === 0x4652504b &&
+      u32(header, 4) === 0x49554448 && u32(header, 108) === size, 'Повреждён пакет оформления Remastered.');
+    return;
+  }
+  if (name.endsWith('.ttf')) {
+    check(u32(header, 0) === 0x00000100 && size <= 2 * 1024 * 1024, 'Повреждён шрифт Remastered.');
+    return;
+  }
   const valid = entry.map
     ? [0, 512, 1024].some(p => p + 32 <= bytes.length && u32(header, p) === 0x1a51504d)
     : u32(header, 0) === 0x1a51504d && u32(header, 4) === 32 && u32(header, 8) === entry.bytes &&

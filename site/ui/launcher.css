@@ -429,7 +429,7 @@ body:has(#canvas:not([hidden])) {
   white-space: nowrap;
   font-weight: 650;
   overflow: visible;
-  text-shadow: 0 1px 2px #000, 0 0 3px #000;
+  text-shadow: 0 1px 2px #000, 1px 0 3px #000, -1px 0 3px #000;
 }
 .game-menu-label[data-kind*="resource"] {
   justify-content: flex-start;
@@ -437,7 +437,7 @@ body:has(#canvas:not([hidden])) {
   font-variant-numeric: tabular-nums;
 }
 .game-menu-label[data-kind*="warning"] { color: #ff8984; }
-.game-menu-label[data-kind*="unit"] { color: #e1eef4; }
+.game-menu-label[data-kind*="unit"] { color: #e1eef4; justify-content: flex-start; }
 .game-menu-label[data-kind*="metadata"],
 .game-menu-label[data-kind="hud detail"] { color: #d7dfec; }
 .game-menu-label[data-kind="hud detail"] {
@@ -461,3 +461,40 @@ body:has(#canvas:not([hidden])) {
   text-shadow: 0 1px 2px #000, 0 1px 6px #000;
 }
 .game-menu-label[data-kind="hud notice"] { color: #ffd6a2; }
+
+.game-menu-label[data-kind="hud tooltip"] {
+  display: grid;
+  align-content: safe end;
+  justify-items: center;
+  font-size: clamp(13px, 3.55vmin, 17px);
+  line-height: 1.22;
+  white-space: pre-line;
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: #e5eef3;
+  background: linear-gradient(transparent, #0a131ded 38%);
+  padding: 4px 8px 5px;
+  border-bottom: 1px solid #657e8c;
+}
+
+.game-purchase {
+  box-sizing: border-box;
+  width: min(340px, calc(100% - 48px));
+  max-height: calc(100% - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 32px);
+  padding: 19px;
+  background: linear-gradient(#202a30, #0b151c);
+  color: #dce6ec;
+  border: 2px solid #74818a;
+  box-shadow: inset 0 0 0 2px #121719, 0 4px 30px #0009;
+  text-align: center;
+  pointer-events: auto;
+}
+.game-purchase::backdrop { background: #0007; }
+.game-purchase-title { margin: 0; font-size: 20px; }
+.game-purchase-cost { margin: 6px 0 0; color: #b9d6e6; }
+.game-purchase-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 16px;
+}

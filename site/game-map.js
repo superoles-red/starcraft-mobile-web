@@ -67,16 +67,20 @@ export function createRandomMap(layer, place, cleanText) {
 
   function closePicker() {
     if (!openField) return;
-    openField.trigger.setAttribute('aria-expanded', 'false');
-    if (drag && openField.trigger.hasPointerCapture(drag.id)) openField.trigger.releasePointerCapture(drag.id);
+    const { trigger } = openField;
+    const pointerId = drag?.id;
     drag = openField = null;
+    trigger.setAttribute('aria-expanded', 'false');
     picker.hidden = true;
+    if (pointerId !== undefined && trigger.hasPointerCapture(pointerId)) trigger.releasePointerCapture(pointerId);
   }
 
   function chooseOption(index) {
     if (!openField || index < 0 || index >= openField.options.length) return;
     const field = openField;
+    const keyboard = !drag;
     closePicker();
+    if (keyboard) field.trigger.focus();
     if (index !== field.value) changes.push((field.id << 16) | (index + 1));
   }
 
@@ -138,13 +142,9 @@ export function createRandomMap(layer, place, cleanText) {
 
   function releaseOption(event) {
     if (event.pointerId !== drag?.id) return;
-    const {trigger} = openField;
     const index = optionAt(event.clientX, event.clientY);
-    picker.children[drag.index]?.removeAttribute('data-tracked');
-    if (trigger.hasPointerCapture(event.pointerId)) trigger.releasePointerCapture(event.pointerId);
-    drag = null;
     if (index >= 0) chooseOption(index);
-    else if (!trigger.contains(document.elementFromPoint(event.clientX, event.clientY))) closePicker();
+    else closePicker();
   }
 
   window.addEventListener('resize', () => { if (openField) positionPicker(); });
@@ -213,8 +213,8 @@ export function createRandomMap(layer, place, cleanText) {
         row.append(text, trigger);
         field = {id, row, text, trigger};
         trigger.onpointerdown = event => {
-          if (event.button !== 0 || drag) return;
-          if (openField === field) { closePicker(); return; }
+          if (event.button !== 0 || !event.isPrimary || drag) return;
+          event.preventDefault();
           openPicker(field);
           drag = {id: event.pointerId, index: -1};
           trigger.setPointerCapture(event.pointerId);
@@ -223,13 +223,12 @@ export function createRandomMap(layer, place, cleanText) {
         trigger.onpointerup = releaseOption;
         trigger.onpointercancel = event => { if (event.pointerId === drag?.id) closePicker(); };
         trigger.onlostpointercapture = event => { if (event.pointerId === drag?.id) closePicker(); };
-        trigger.onclick = event => {
-          if (event.detail) return;
-          if (openField === field) closePicker();
-          else {
-            openPicker(field);
-            picker.children[field.value]?.focus();
-          }
+        trigger.onkeydown = event => {
+          if (!['Enter', ' ', 'ArrowDown'].includes(event.key)) return;
+          event.preventDefault();
+          if (event.repeat || drag) return;
+          openPicker(field);
+          picker.children[field.value]?.focus();
         };
         slots.set(id, field);
       }

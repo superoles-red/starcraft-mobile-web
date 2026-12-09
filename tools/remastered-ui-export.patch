@@ -1,0 +1,65 @@
+diff --git a/native/kp_convert/kp_convert.c b/native/kp_convert/kp_convert.c
+index f86ef6b..8ea498e 100644
+--- a/native/kp_convert/kp_convert.c
++++ b/native/kp_convert/kp_convert.c
+@@ -73,6 +73,7 @@
+ #include "kp_fs.h"
+ #include "kp_hd_scr.h"
+ #include "kp_hd_ui_table.h"
++#include "kp_hd_ui_pack.h"
+ #include "kp_icon.h"
+ #include "kp_json.h"
+ #include "kp_kpf.h"
+@@ -1087,6 +1088,44 @@ static int cmd_hd_ui_table(int argc, char **argv)
+ 	return 0;
+ }
+ 
++/* Export only the HD interface. Keep the original campaign repack byte for byte. */
++static int cmd_ui_overlay(int argc, char **argv)
++{
++	const char *dir;
++	KpRes *res;
++	KpResReader *reader = NULL;
++	KpFiles files;
++	KpHdUiScr ui;
++	KpError e = {{0}};
++	uint8_t *data = NULL;
++	size_t size = 0;
++	char why[MESSAGE] = "";
++	int shown = 0, rc = 1;
++	if (argc != 2) return -1;
++	dir = argv[0];
++	if (!(res = open_sources(&dir, 1, &shown))) return 2;
++	if (!kp_hd_ui_scr_held(res, KP_HD_SCR_HD2)) {
++		fprintf(stderr, "kp_convert: %s has no Remastered HD2 interface\n", dir);
++		goto done;
++	}
++	kp_res_files(res, &files);
++	if (!(reader = kp_res_reader_new())) goto done;
++	if (kp_hd_ui_scr_build(res, reader, &files, KP_HD_SCR_HD2, &ui, &e) != 0) goto done;
++	if (ui.skipped) fprintf(stderr, "HD2: %d changed assets without placement (first: %s)\n",
++		(int)ui.skipped, ui.first_skipped);
++	data = kp_hd_ui_pack(&ui, reader, kp_res_profile(res)->id, &size, &e);
++	kp_hd_ui_scr_free(&ui);
++	if (!data || kp_fs_write_if_changed(argv[1], data, size, why, sizeof why) < 0) goto done;
++	printf("HD2 interface: %lu bytes in %s\n", (unsigned long)size, argv[1]);
++	rc = 0;
++done:
++	if (rc && (why[0] || e.msg[0])) fprintf(stderr, "kp_convert: %s\n", why[0] ? why : e.msg);
++	free(data);
++	kp_res_reader_free(reader);
++	kp_res_close(res);
++	return rc;
++}
++
+ /* The reference install's archives (manifest): each of the profile's, of its size. */
+ static int reference_archives(const char *dir, const KpDefsProfile *p)
+ {
+@@ -1175,6 +1214,7 @@ static const struct {
+ 	{ "scenarios", "scenarios DIR [--specs DIR] [--out DIR]", cmd_scenarios },
+ 	{ "terrain", "terrain DIR [--out DIR]", cmd_terrain },
+ 	{ "hd-ui-table", "hd-ui-table DIR [--out PATH]", cmd_hd_ui_table },
++	{ "ui-overlay", "ui-overlay DIR OUT", cmd_ui_overlay },
+ 	{ "manifest", "manifest DIR [--out PATH] [--check]", cmd_manifest },
+ };
+ 

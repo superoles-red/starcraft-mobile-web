@@ -18,7 +18,7 @@ def run(*args, cwd=None):
     subprocess.run(args, cwd=cwd, check=True)
 
 
-def prepare_converter(work, jobs):
+def prepare_converter(work, jobs, extra_patches=()):
     src = work / "KopruluSector-converter"
     if not src.exists():
         run("git", "init", "-q", str(src))
@@ -31,13 +31,13 @@ def prepare_converter(work, jobs):
     elif revision.stdout.strip() != PIN:
         raise SystemExit(f"Expected KopruluSector {PIN} in {src}")
 
-    patch = TOOLS / "compact-classic.patch"
     # The dedicated working copy is reusable. Never overwrite local modifications.
-    reverse = subprocess.run(["git", "apply", "--reverse", "--check", str(patch)], cwd=src,
-                             capture_output=True)
-    if reverse.returncode:
-        run("git", "apply", "--check", str(patch), cwd=src)
-        run("git", "apply", str(patch), cwd=src)
+    for patch in (TOOLS / "compact-classic.patch", *extra_patches):
+        reverse = subprocess.run(["git", "apply", "--reverse", "--check", str(patch)], cwd=src,
+                                 capture_output=True)
+        if reverse.returncode:
+            run("git", "apply", "--check", str(patch), cwd=src)
+            run("git", "apply", str(patch), cwd=src)
     run("bash", "tools/toolchain/fetch.sh", cwd=src)
     build = work / "native-converter"
     run("cmake", "-S", str(src), "-B", str(build), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release")

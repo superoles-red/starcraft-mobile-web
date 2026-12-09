@@ -7,6 +7,7 @@ const labelStyles = [
   'positive', 'button single-line', 'pause-close',
   'hud log', 'hud notice',
   'hud metadata', 'hud metadata healthy', 'hud metadata warning', 'hud metadata damaged', 'hud menu', 'hud detail',
+  'hud tooltip',
 ];
 const plainText = text => text.replace(/[\x01-\x08\x0b-\x1f]/g, '').trim();
 
@@ -36,10 +37,22 @@ export function createGameMenu(canvas) {
   placeBuilding.type = cancelBuilding.type = 'button';
   buildActions.hidden = true;
   buildActions.append(placeBuilding, cancelBuilding);
-  layer.append(labels, panel, back, buildActions);
+  const purchaseDialog = element('dialog', 'game-purchase');
+  const purchaseTitle = element('h2', 'game-purchase-title');
+  purchaseTitle.id = 'game-purchase-title';
+  purchaseDialog.setAttribute('aria-labelledby', purchaseTitle.id);
+  const purchaseCost = element('p', 'game-purchase-cost');
+  const purchaseActions = element('div', 'game-purchase-actions');
+  const buy = element('button', 'game-menu-button game-positive', 'Buy');
+  const cancelPurchase = element('button', 'game-menu-button', 'Cancel');
+  buy.type = cancelPurchase.type = 'button';
+  cancelPurchase.autofocus = true;
+  purchaseActions.append(buy, cancelPurchase);
+  purchaseDialog.append(purchaseTitle, purchaseCost, purchaseActions);
+  layer.append(labels, panel, back, buildActions, purchaseDialog);
   canvas.after(layer);
 
-  let width, height, viewWidth, viewHeight, count, active, campaign, action = 0, buildAction = 0;
+  let width, height, viewWidth, viewHeight, count, active, campaign, action = 0, buildAction = 0, purchaseAction = 0;
   const scrollPositions = new Map();
 
   function place(node, x, y, w, h) {
@@ -56,6 +69,13 @@ export function createGameMenu(canvas) {
   back.onclick = () => choose(-1);
   placeBuilding.onclick = () => { buildAction = 1; };
   cancelBuilding.onclick = () => { buildAction = -1; };
+  buy.onclick = () => { purchaseAction = 1; };
+  cancelPurchase.onclick = () => { purchaseAction = -1; };
+  purchaseDialog.oncancel = event => {
+    event.preventDefault();
+    purchaseAction = -1;
+  };
+  purchaseDialog.onkeydown = purchaseDialog.onkeyup = event => event.stopPropagation();
   panel.onkeydown = event => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -76,6 +96,23 @@ export function createGameMenu(canvas) {
 
   return {
     randomMap,
+    purchase(text, minerals, gas) {
+      if (!text) {
+        if (purchaseDialog.open) purchaseDialog.close();
+        purchaseAction = 0;
+        return 0;
+      }
+      if (!purchaseDialog.open) {
+        purchaseTitle.textContent = plainText(text).split('\n')[0];
+        const cost = [minerals && 'Minerals ' + minerals, gas && 'Gas ' + gas].filter(Boolean);
+        purchaseCost.hidden = !cost.length;
+        purchaseCost.textContent = cost.join(' · ');
+        purchaseDialog.showModal();
+      }
+      const next = purchaseAction;
+      purchaseAction = 0;
+      return next;
+    },
     placement(active, valid, left, right, bottom) {
       buildActions.hidden = !active;
       if (active) {
@@ -113,7 +150,7 @@ export function createGameMenu(canvas) {
       node.hidden = false;
       place(node, x, y, w, h);
       if (kind === 'back-arrow') return;
-      if (body || kind === 'hud log' || kind === 'hud notice') {
+      if (body || kind === 'hud log' || kind === 'hud notice' || kind === 'hud tooltip') {
         if (node.dataset.size) {
           node.style.fontSize = '';
           delete node.dataset.size;
@@ -182,6 +219,8 @@ export function createGameMenu(canvas) {
       panel.hidden = back.hidden = !active;
     },
     suspend() {
+      if (purchaseDialog.open) purchaseDialog.close();
+      purchaseAction = 0;
       layer.hidden = true;
     },
     takeAction() {

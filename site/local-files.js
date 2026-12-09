@@ -15,7 +15,7 @@ const mapsRoot = new URL('generated/maps/', scope).href;
 const oldManifest = new URL('library/index.json', scope).href;
 const indexUrl = new URL('index.html', scope).href;
 const shellUrls = new Map((self.SC_SHELL || []).map(path => [new URL(path, scope).href, path]));
-const filePattern = /^koprulu-[a-z0-9-]+\.mpq$/;
+const filePattern = /^(?:koprulu-[a-z0-9-]+\.mpq|starcraft-ui(?:\.kpd|-eurostile(?:-extended)?\.ttf))$/;
 const shaPattern = /^[a-f0-9]{64}$/;
 const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(self.location.hostname);
 let catalogPromise;
