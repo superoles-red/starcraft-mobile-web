@@ -148,6 +148,7 @@ body:has(#canvas:not([hidden])) {
     calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px), 0 10px);
 }
 .game-menu-label[data-button] { white-space: nowrap; }
+.game-menu-label[data-stacked] { white-space: pre-line; }
 .game-menu-label[data-kind="pause-close"] {
   color: #e1e6db;
   border: 2px solid #74818a;

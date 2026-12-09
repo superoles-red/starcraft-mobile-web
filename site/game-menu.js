@@ -226,6 +226,10 @@ export function createGameMenu(canvas) {
       const kind = labelStyles[style];
       const buttonLabel = buttonLabelStyles.has(style);
       if (buttonLabel) text = text.replace(/\s+/g, ' ');
+      const panelWidth = (viewWidth || canvas.clientWidth) * w / width;
+      const episode = buttonLabel && text.match(/^(.+) ((?:Episode|Эпизод) [IVX]+)$/i);
+      const stacked = Boolean(episode) && panelWidth < 175;
+      if (stacked) text = episode[1] + '\n' + episode[2];
       const shieldAndHealth = kind.startsWith('hud metadata') && /^\d+\/\d+ \d+\/\d+$/.test(text);
       if (shieldAndHealth) text = text.replace(' ', '\u2009·\u2009');
       if (kind === 'hud log') text = text.split('\n').map(line => line.trim()).filter(Boolean).join('\n');
@@ -237,6 +241,7 @@ export function createGameMenu(canvas) {
       if (node.textContent !== text) node.textContent = text;
       if (node.dataset.kind !== kind) node.dataset.kind = kind;
       node.toggleAttribute('data-button', buttonLabel);
+      node.toggleAttribute('data-stacked', stacked);
       node.hidden = false;
       place(node, x, y, w, h);
       if (kind === 'back-arrow') return;
@@ -250,7 +255,6 @@ export function createGameMenu(canvas) {
       }
       const cssHeight = (viewHeight || canvas.clientHeight) * h / height;
       let size = Math.max(14, Math.min(28, Math.round(cssHeight * 0.48)));
-      const panelWidth = (viewWidth || canvas.clientWidth) * w / width;
       if (style >= 6 && style <= 8) {
         const isUnit = style === 8;
         const usable = (panelWidth - 3) / Math.max(1, text.length * (isUnit ? 0.53 : 0.57));
@@ -263,7 +267,8 @@ export function createGameMenu(canvas) {
       } else if (kind === 'hud menu') {
         size = Math.max(12, Math.min(17, Math.round(cssHeight * 0.54)));
       } else if (buttonLabel) {
-        size = fitLabel(text, panelWidth, size);
+        size = stacked ? Math.min(fitLabel(episode[1], panelWidth, size), fitLabel(episode[2], panelWidth, size)) :
+          fitLabel(text, panelWidth, size);
       } else if (kind === 'pause-close') {
         size = Math.round(cssHeight * 0.68);
       }
