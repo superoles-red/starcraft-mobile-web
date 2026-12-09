@@ -60,7 +60,7 @@ export function createGameMenu(canvas) {
   canvas.after(layer);
 
   let width, height, viewWidth, viewHeight, count, active, campaign, action = 0, buildAction = 0, purchaseAction = 0;
-  let tooltipVisible, tooltipKey, tooltipBox, tooltipHeight;
+  let tooltipVisible, tooltipKey, tooltipBox;
   const scrollPositions = new Map();
   const resources = new Map();
 
@@ -180,23 +180,19 @@ export function createGameMenu(canvas) {
     tooltip(text, x, y, w, h, data) {
       tooltipVisible = true;
       tooltip.hidden = false;
-      const box = [x / width, (height - y - h) / height, w / width, h / height];
-      const geometry = box.join(' ') + ' ' + viewWidth + ' ' + viewHeight;
+      const box = [x / width, y / height, w / width, h / height];
+      const geometry = box.join(' ');
       if (tooltipBox !== geometry) {
-        const [left, bottom, size, max] = box.map(value => `${100 * value}%`);
-        Object.assign(tooltip.style, {left, bottom, width: size, maxHeight: max});
+        const [left, top, size, max] = box.map(value => `${100 * value}%`);
+        Object.assign(tooltip.style, {left, top, width: size, maxHeight: max});
+        tooltipBox = geometry;
       }
       const key = text + '|' + data.join(',');
       if (key !== tooltipKey) {
         tooltipText.textContent = plainText(text);
         showCosts(tooltipCost, data);
-      }
-      if (tooltipKey !== key || tooltipBox !== geometry) {
-        tooltipHeight = Math.ceil(tooltip.offsetHeight * height / (viewHeight || canvas.clientHeight));
         tooltipKey = key;
-        tooltipBox = geometry;
       }
-      return tooltipHeight;
     },
     label(text, x, y, w, h, style, scroll) {
       text = plainText(text);

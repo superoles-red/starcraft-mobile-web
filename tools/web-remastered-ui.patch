@@ -229,6 +229,21 @@ index a0e3efd..fe937ba 100644
  		mobile_placement(a);
  	}
  #endif
+diff --git a/native/kp_app/sdl/kp_app_world.c b/native/kp_app/sdl/kp_app_world.c
+index c21bac5..0012b2b 100644
+--- a/native/kp_app/sdl/kp_app_world.c
++++ b/native/kp_app/sdl/kp_app_world.c
+@@ -916,6 +916,10 @@ void kp_world_draw(KpApp *a)
+ 	f.world_w = a->flow.world_w;
+ 	f.world_h = a->flow.world_h;
+ 	f.map_zoom = a->flow.map_zoom;
++#ifdef __EMSCRIPTEN__
++	if (a->flow.hud_on && a->flow.ui && a->flow.ui->single_slot && !kp_flow_glue_active(&a->flow))
++		f.map_edge_index = a->flow.ui->ui_colours[7]; /* neutral grey */
++#endif
+ 	f.cam_x = a->flow.cam_x;
+ 	f.cam_y = a->flow.cam_y;
+ 	f.interp = a->world.active ? a->interp : 1;
 diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
 index a373646..a074e3b 100644
 --- a/native/kp_core/src/ui/kp_ui.h
@@ -319,10 +334,26 @@ index a373646..a074e3b 100644
  void kp_ui_canvas_scaled_dialog(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int32_t y, int32_t w, int32_t h);
  void kp_ui_canvas_blend_row(const KpUi *ui, uint8_t out[256]);
 diff --git a/native/kp_core/src/ui/kp_ui_canvas.c b/native/kp_core/src/ui/kp_ui_canvas.c
-index ea4ca0e..a9d0b3a 100644
+index ea4ca0e..1b9a5b3 100644
 --- a/native/kp_core/src/ui/kp_ui_canvas.c
 +++ b/native/kp_core/src/ui/kp_ui_canvas.c
-@@ -1095,6 +1095,17 @@ void kp_ui_canvas_dialog(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int
+@@ -941,6 +941,7 @@ void kp_ui_canvas_game_view(KpUi *ui, KpUiCanvas *c, int32_t x, int32_t y)
+ 	clip[1] = y;
+ 	clip[2] = x + (int32_t)(ui->view_w * zoom);
+ 	clip[3] = y + (int32_t)(ui->view_h * zoom);
++#ifndef __EMSCRIPTEN__
+ 	if (ui->single_slot) {
+ 		const KpImages *world = ui->game->w;
+ 		int32_t left = x + (int32_t)lround(-p->screen_x * zoom);
+@@ -957,6 +958,7 @@ void kp_ui_canvas_game_view(KpUi *ui, KpUiCanvas *c, int32_t x, int32_t y)
+ 			if (right < clip[2] - 1) put_view(c, clip, right, yy, grey);
+ 		}
+ 	}
++#endif
+ 	/* DrawDragBox 0x4bcc40: an active box while a mouse button is down (with none it ended, kp_ui_game_view_update) */
+ 	if (p->box && p->mouse_state != 0) {
+ 		outline_view(c, clip, x + (int32_t)(p->box_left * zoom), y + (int32_t)(p->box_top * zoom),
+@@ -1095,6 +1097,17 @@ void kp_ui_canvas_dialog(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int
  	(void)compose_dialog(ui, c, dialog, x, y, &owners);
  }
  
@@ -341,7 +372,7 @@ index ea4ca0e..a9d0b3a 100644
  void kp_ui_canvas_scaled_dialog(KpUi *ui, KpUiCanvas *c, int32_t dialog, int32_t x, int32_t y, int32_t w, int32_t h)
  {
 diff --git a/native/kp_core/src/ui/kp_ui_card.c b/native/kp_core/src/ui/kp_ui_card.c
-index 6acc30d..6d6a641 100644
+index 6acc30d..f756c15 100644
 --- a/native/kp_core/src/ui/kp_ui_card.c
 +++ b/native/kp_core/src/ui/kp_ui_card.c
 @@ -89,16 +89,28 @@ static const uint8_t *record_of(const KpUi *ui, const KpUiControl *c)
@@ -434,16 +465,26 @@ index 6acc30d..6d6a641 100644
  }
  
  /* --- drawing --- */
-@@ -149,7 +198,7 @@ static void draw_button(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const in
+@@ -135,7 +184,8 @@ void kp_ui_card_unarm(KpUi *ui)
+ static void draw_button(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const int16_t clip[4])
+ {
+ 	KpUiCard *k = cc(ui);
+-	int pressed = (c->flags & KP_UI_PRESSED) || armed_purchase(ui, c), slice, i;
++	int held = (c->flags & KP_UI_PRESSED) != 0;
++	int pressed = held || armed_purchase(ui, c), slice, i;
+ 	int32_t w = c->right - c->left + 1, h = c->bottom - c->top + 1, fw, fh, crop[4];
+ 	(void)x;
+ 	(void)y;
+@@ -149,7 +199,7 @@ static void draw_button(KpUi *ui, KpUiControl *c, int32_t x, int32_t y, const in
  		crop[3] = fh < h ? fh : h;
  		kp_ui_draw_grp_rle(ui, c->left, c->top, k->buttons->data, k->buttons->size, pressed, crop);
  	}
 -	slice = (c->flags & KP_UI_DISABLED) ? SLICE_DISABLED : (pressed || c->wuser == k->highlight) ? SLICE_PRESSED : 0;
-+	slice = kp_ui_card_gray(ui, c) ? SLICE_DISABLED : (pressed || c->wuser == k->highlight) ? SLICE_PRESSED : 0;
++	slice = kp_ui_card_gray(ui, c) ? SLICE_DISABLED : (held || c->wuser == k->highlight) ? SLICE_PRESSED : 0;
  	memcpy(ui->remap, k->slices + REMAP_BYTES * slice, REMAP_BYTES);
  	if (k->icons && kp_ui_grp_frame_size(k->icons->data, k->icons->size, c->wuser, &fw, &fh) == 0) {
  		crop[0] = 0;
-@@ -359,16 +408,36 @@ void kp_ui_card_hide_tooltip(KpUi *ui)
+@@ -359,16 +409,36 @@ void kp_ui_card_hide_tooltip(KpUi *ui)
  	cc(ui)->level = 0;
  }
  
@@ -482,7 +523,7 @@ index 6acc30d..6d6a641 100644
  		const uint8_t *pixels = NULL;
  		char text[16];
  		if (v == 0) continue;
-@@ -421,15 +490,8 @@ static void show_text(KpUi *ui, const uint8_t *text)
+@@ -421,15 +491,8 @@ static void show_text(KpUi *ui, const uint8_t *text)
  	}
  	if (d->active < 0) return;
  	b = &ui->controls[d->active];
@@ -499,7 +540,7 @@ index 6acc30d..6d6a641 100644
  }
  
  void kp_ui_card_tooltip(KpUi *ui, int32_t c)
-@@ -516,6 +578,40 @@ void kp_ui_card_tooltip(KpUi *ui, int32_t c)
+@@ -516,6 +579,40 @@ void kp_ui_card_tooltip(KpUi *ui, int32_t c)
  	show_text(ui, s ? s + 2 : NULL);
  }
  
@@ -540,7 +581,7 @@ index 6acc30d..6d6a641 100644
  /* --- a replay's panel --- */
  
  /* GetReplayElapsedSeconds 0x480d70: the header speed's frame time 0x4ef660 by the frame, a 32-bit product. */
-@@ -634,6 +730,17 @@ void kp_ui_card_refresh(KpUi *ui)
+@@ -634,6 +731,17 @@ void kp_ui_card_refresh(KpUi *ui)
  			highlight(ui);
  		}
  	}
@@ -558,7 +599,7 @@ index 6acc30d..6d6a641 100644
  }
  
  void kp_ui_card_override(KpUi *ui, uint16_t set)
-@@ -659,6 +766,7 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+@@ -659,6 +767,7 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
  {
  	KpUiInteract stock = kp_ui_type_interact(c->type);
  	const uint8_t *rec;
@@ -566,7 +607,7 @@ index 6acc30d..6d6a641 100644
  	switch (e->type) {
  	case KP_UI_MOUSE_MOVE: { /* CommandButtonMouseMove 0x4a0740 */
  		int32_t self = (int32_t)(c - ui->controls);
-@@ -674,7 +782,12 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+@@ -674,7 +783,12 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
  		return stock(ui, c, e);
  	}
  	case KP_UI_LEFT_DOWN: case KP_UI_LEFT_DOUBLE:
@@ -580,7 +621,7 @@ index 6acc30d..6d6a641 100644
  	case KP_UI_LEFT_UP:
  		(void)stock(ui, c, e);
  		card_hover(ui, e);
-@@ -690,18 +803,39 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
+@@ -690,18 +804,39 @@ static int button_interact(KpUi *ui, KpUiControl *c, KpUiEvent *e)
  			rec = record_of(ui, c);
  			if (!rec) return 1;
  			uint32_t action = kp_le_u32(rec + 8);
@@ -630,7 +671,7 @@ index 6acc30d..6d6a641 100644
  			kp_ui_button_action(ui, action, (uint16_t)kp_le_u16(rec + 14), ui->input.keys[0]);
  			return 1;
  		}
-@@ -734,7 +868,13 @@ static int hotkey(KpUi *ui, KpUiEvent *e)
+@@ -734,7 +869,13 @@ static int hotkey(KpUi *ui, KpUiEvent *e)
  		const uint8_t *rec = record_of(ui, b), *s;
  		if (b->id < 0 || b->id > 9 || !(b->flags & KP_UI_VISIBLE) || (b->flags & KP_UI_DISABLED) || rec == NULL) continue;
  		s = kp_ui_tbl(ui, KP_UI_STAT_TXT, kp_le_u16(rec + 16));
@@ -953,11 +994,61 @@ index 098dab5..84fe97a 100644
  	int font = 0;
  #ifdef __EMSCRIPTEN__
  	if (ui->single_slot) font = 1; /* match the in-game message font on the web */
+diff --git a/native/kp_gfx/kp_gfx.h b/native/kp_gfx/kp_gfx.h
+index 0e8645a..1cb40ef 100644
+--- a/native/kp_gfx/kp_gfx.h
++++ b/native/kp_gfx/kp_gfx.h
+@@ -160,6 +160,7 @@ typedef struct {
+ 	double scale;
+ 	int32_t world_w, world_h; /* the logical screen */
+ 	double map_zoom;           /* the map projection only, zero means 1:1 */
++	uint8_t map_edge_index;    /* the map boundary's palette index (zero disables it) */
+ 	int64_t cam_x, cam_y;     /* the view's top-left map pixel */
+ 	double interp;            /* the world images' interpolation between the last two ticks */
+ 	const KpPlan *plan;       /* the uploaded image data's composition plan and slots in use (NULL: no images) */
 diff --git a/native/kp_gfx/kp_gfx_passes.c b/native/kp_gfx/kp_gfx_passes.c
-index 38dbdc8..e7a7dce 100644
+index 38dbdc8..5b46757 100644
 --- a/native/kp_gfx/kp_gfx_passes.c
 +++ b/native/kp_gfx/kp_gfx_passes.c
-@@ -1020,10 +1020,14 @@ static void draw_hd_cursor(KpGfx *g, const KpGfxFrame *f, int32_t vx, int32_t vy
+@@ -864,13 +864,36 @@ static void draw_fog(KpGfx *g, float zoom)
+ 
+ /* The interface's canvas over the world in index space; its translucent texels map the world's index through the
+  * blend row, reading a copy of the index target (without them the copy and the row are not read). */
+-static void draw_canvas(KpGfx *g)
++#ifdef __EMSCRIPTEN__
++/* Map edges use the same camera, zoom and pixel centres as the terrain pass. */
++static void map_edge(KpGfx *g, const KpGfxFrame *f, int program)
++{
++	float index = 0.0f, left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
++	if (f->map_edge_index && g->map_w > 0 && g->map_h > 0) {
++		double zoom = map_scale(f);
++		left = (float)ceil(-(double)f->cam_x * zoom - 0.5);
++		top = (float)ceil(-(double)f->cam_y * zoom - 0.5);
++		right = (float)ceil((g->map_w * KP_WORLD_TILE - (double)f->cam_x) * zoom - 0.5) - 1.0f;
++		bottom = (float)ceil((g->map_h * KP_WORLD_TILE - (double)f->cam_y) * zoom - 0.5) - 1.0f;
++		index = (float)f->map_edge_index / 255.0f;
++	}
++	kp_gb_uniform(g->b, program, KP_U_VIEW, left, top, right, bottom);
++	kp_gb_uniform(g->b, program, KP_U_ART, index, 0, 0, 0);
++}
++#endif
++
++static void draw_canvas(KpGfx *g, const KpGfxFrame *f)
+ {
+ 	static const KpGfxBinding CANVAS[4] = { { KP_S_UI_CANVAS, KP_TEX_CANVAS }, { KP_S_UI_CURSOR, KP_TEX_CURSOR },
+ 		{ KP_S_DEST, KP_SAMPLE_TARGET + KP_TARGET_DEST }, { KP_S_UI_BLEND, KP_TEX_BLEND } };
+ 	if (g->blend) kp_gb_copy(g->b, KP_TARGET_INDEX, KP_TARGET_DEST);
+ 	kp_gb_bind(g->b, KP_TARGET_INDEX, 0, 0, g->world_w, g->world_h);
+ 	cursor_uniform(g, KP_PROG_UI, 1);
++#ifdef __EMSCRIPTEN__
++	map_edge(g, f, KP_PROG_UI);
++#else
++	(void)f;
++#endif
+ 	kp_gb_uniform(g->b, KP_PROG_UI, KP_U_BLEND, g->blend ? 1.0f : 0.0f, 0, 0, 0);
+ 	kp_gb_draw(g->b, KP_PROG_UI, FULLSCREEN, CANVAS, 4, KP_DEPTH_OFF, 0);
+ }
+@@ -1020,10 +1043,14 @@ static void draw_hd_cursor(KpGfx *g, const KpGfxFrame *f, int32_t vx, int32_t vy
  /* The window's picture over the HD target (the HD world, else the interface alone: a glue screen): the canvas (its HD
   * interface items from their art) and the SD cursor at the window's resolution, then the vector text, then the
   * cursor's HD frame. */
@@ -974,9 +1065,13 @@ index 38dbdc8..e7a7dce 100644
  		draw_hd_world(g, f);
  	} else {
  		kp_gb_bind(g->b, KP_TARGET_HD, 0, 0, f->world_w, f->world_h);
-@@ -1032,11 +1036,11 @@ static void draw_hd_frame(KpGfx *g, const KpGfxFrame *f, int world, int32_t vw,
+@@ -1031,12 +1058,15 @@ static void draw_hd_frame(KpGfx *g, const KpGfxFrame *f, int world, int32_t vw,
+ 	}
  	hd_tone(g);
  	cursor_uniform(g, KP_PROG_HD_COMPOSITE, !hd_cursor);
++#ifdef __EMSCRIPTEN__
++	map_edge(g, f, KP_PROG_HD_COMPOSITE);
++#endif
  	kp_gb_uniform(g->b, KP_PROG_HD_COMPOSITE, KP_U_SOURCE_SIZE, (float)f->world_w, (float)f->world_h,
 -		g->canvas ? 1.0f : 0.0f, ui ? 1.0f : 0.0f);
 +		g->canvas ? 1.0f : 0.0f, classic ? 2.0f : ui ? 1.0f : 0.0f);
@@ -988,7 +1083,7 @@ index 38dbdc8..e7a7dce 100644
  	if (g->text_quads > 0 && g->canvas) draw_text(g, f, !hd_cursor);
  	if (hd_cursor) draw_hd_cursor(g, f, f->win_x, f->win_y, vw, vh);
  }
-@@ -1048,7 +1052,7 @@ void kp_gfx_frame(KpGfx *g, const KpGfxFrame *f)
+@@ -1048,7 +1078,7 @@ void kp_gfx_frame(KpGfx *g, const KpGfxFrame *f)
  		{ KP_S_PALETTE, KP_TEX_PALETTE } };
  	static const KpGfxBinding SHARP[1] = { { KP_S_RGB_TARGET, KP_SAMPLE_TARGET + KP_TARGET_RGB } };
  	int32_t sw, sh, vw, vh;
@@ -997,7 +1092,7 @@ index 38dbdc8..e7a7dce 100644
  	if (!g->b) return;
  	g->world_w = f->world_w;
  	g->world_h = f->world_h;
-@@ -1075,11 +1079,14 @@ void kp_gfx_frame(KpGfx *g, const KpGfxFrame *f)
+@@ -1075,11 +1105,14 @@ void kp_gfx_frame(KpGfx *g, const KpGfxFrame *f)
  		int32_t tw, th;
  		hd_target_size(g, f, world, &tw, &th);
  		if ((world || (g->ui_items > 0 && !g->world)) && kp_gb_hd_target(g->b, tw, th) == 0) {
@@ -1013,12 +1108,12 @@ index 38dbdc8..e7a7dce 100644
  	/* 1. the terrain and the world images into the index target */
  	kp_gb_bind(g->b, KP_TARGET_INDEX, 0, 0, f->world_w, f->world_h);
  	kp_gb_clear(g->b, 0, 0, 0, 0, 1);
-@@ -1091,10 +1098,16 @@ void kp_gfx_frame(KpGfx *g, const KpGfxFrame *f)
+@@ -1091,10 +1124,16 @@ void kp_gfx_frame(KpGfx *g, const KpGfxFrame *f)
  	}
  	if (g->world) draw_images(g, f);
  	if (g->fog) draw_fog(g, map_scale(f));
 -	if (canvas) draw_canvas(g);
-+	if (canvas && !classic_ui) draw_canvas(g);
++	if (canvas && !classic_ui) draw_canvas(g, f);
  	/* 2. and 3. the palette pass and the scaling */
  	kp_gb_uniform(g->b, KP_PROG_PALETTE, KP_U_SOURCE_SIZE, (float)f->world_w, (float)f->world_h, (float)f->scale,
  		(float)f->scale);
@@ -1032,10 +1127,82 @@ index 38dbdc8..e7a7dce 100644
  		kp_gb_bind(g->b, KP_TARGET_WINDOW, f->win_x, f->win_y, vw, vh);
  		kp_gb_draw(g->b, KP_PROG_PALETTE, FULLSCREEN, PALETTE, 2, KP_DEPTH_OFF, 0);
 diff --git a/native/kp_gfx/kp_gfx_shaders.c b/native/kp_gfx/kp_gfx_shaders.c
-index c625987..112afd7 100644
+index c625987..a55d1f1 100644
 --- a/native/kp_gfx/kp_gfx_shaders.c
 +++ b/native/kp_gfx/kp_gfx_shaders.c
-@@ -879,7 +879,11 @@ const char KP_GFX_HD_COMPOSITE_FS[] =
+@@ -341,6 +341,19 @@ const char KP_GFX_FOG_FS[] =
+ 	"    out_fragColor = vec4(float(fogged(index, fog_map(1.0))) / 255.0, 0.0, 0.0, 1.0);\n"
+ 	"}\n";
+ 
++#ifdef __EMSCRIPTEN__
++#define MAP_EDGE \
++	"uniform vec4 view;   // inclusive map rectangle in logical screen pixels\n" \
++	"uniform vec4 art;    // x = the boundary's normalized palette index (zero hides it)\n" \
++	"float edge_index(ivec2 p)\n" \
++	"{\n" \
++	"    if (art.x == 0.0) return 0.0;\n" \
++	"    ivec2 lo = ivec2(view.xy), hi = ivec2(view.zw);\n" \
++	"    if (any(lessThan(p, lo)) || any(greaterThan(p, hi))) return 0.0;\n" \
++	"    return any(equal(p, lo)) || any(equal(p, hi)) ? art.x : 0.0;\n" \
++	"}\n"
++#endif
++
+ /* The interface's canvas over the composed world (ADR 0011): kp_ui composed the panels into one canvas (index in R,
+  * opacity in G: 255 or 254 opaque, 128 translucent, 0 none; rows top first); its opaque texels go into the index
+  * target, a translucent one writes the blend row's entry of the world's index under it, and the cursor's frame (index 0
+@@ -352,12 +365,16 @@ const char KP_GFX_UI_FS[] =
+ 	"uniform highp sampler2D ui_cursor;\n"
+ 	"uniform vec4 cursor; // xy = the frame's top-left on the logical screen, zw = its size (0: none)\n"
+ 	"uniform vec4 blend;  // x = 1 when the frame has translucent texels\n"
++#ifdef __EMSCRIPTEN__
++	MAP_EDGE
++#endif
+ 	"out vec4 out_fragColor;\n"
+ 	"void main()\n"
+ 	"{\n"
+ 	"    ivec2 size = textureSize(ui_canvas, 0);\n"
+ 	"    ivec2 at = ivec2(gl_FragCoord.xy);\n"
+-	"    ivec2 in_cursor = ivec2(at.x, size.y - 1 - at.y) - ivec2(cursor.xy);\n"
++	"    ivec2 from_top = ivec2(at.x, size.y - 1 - at.y);\n"
++	"    ivec2 in_cursor = from_top - ivec2(cursor.xy);\n"
+ 	"    if (in_cursor.x >= 0 && in_cursor.y >= 0 && in_cursor.x < int(cursor.z) && in_cursor.y < int(cursor.w)) {\n"
+ 	"        float c = texelFetch(ui_cursor, in_cursor, 0).r;\n"
+ 	"        if (c > 0.5 / 255.0) {\n"
+@@ -365,11 +382,20 @@ const char KP_GFX_UI_FS[] =
+ 	"            return;\n"
+ 	"        }\n"
+ 	"    }\n"
+-	"    vec4 texel = texelFetch(ui_canvas, ivec2(at.x, size.y - 1 - at.y), 0);\n"
+-	"    if (texel.g < 0.25) discard;\n"
++	"    vec4 texel = texelFetch(ui_canvas, from_top, 0);\n"
++	"    float edge = 0.0;\n"
++#ifdef __EMSCRIPTEN__
++	"    edge = edge_index(from_top);\n"
++#endif
++	"    if (texel.g < 0.25) {\n"
++	"        if (edge == 0.0) discard;\n"
++	"        out_fragColor = vec4(edge, 0.0, 0.0, 1.0);\n"
++	"        return;\n"
++	"    }\n"
+ 	"    if (texel.g < 0.75) {\n"
+ 	"        if (blend.x < 0.5) discard;\n"
+-	"        int under = int(texelFetch(dest, at, 0).r * 255.0 + 0.5);\n"
++	"        float base = edge > 0.0 ? edge : texelFetch(dest, at, 0).r;\n"
++	"        int under = int(base * 255.0 + 0.5);\n"
+ 	"        out_fragColor = vec4(texelFetch(ui_blend, ivec2(under, 0), 0).r, 0.0, 0.0, 1.0);\n"
+ 	"        return;\n"
+ 	"    }\n"
+@@ -843,6 +869,9 @@ const char KP_GFX_HD_COMPOSITE_FS[] =
+ 	"out vec4 out_fragColor;\n"
+ 	"const vec3 LUMA = vec3(0.30196078, 0.59215686, 0.10980392);\n"
+ 	"const float OVERLAY_A = " S(KP_UI_CANVAS_OVERLAY_A) ".0 / 255.0; // the game view's layer (kp_ui.h)\n"
++#ifdef __EMSCRIPTEN__
++	MAP_EDGE
++#endif
+ 	"vec3 gamma(vec3 c) { return pow(c, vec3(ui_gamma.x)); }\n"
+ 	"vec3 colour(float index) { return texelFetch(palette, ivec2(int(index * 255.0 + 0.5), 0), 0).rgb; }\n"
+ 	"float tone(float v, int c) { return texelFetch(hd_tone, ivec2(int(v * 255.0 + 0.5), 0), 0)[c]; }\n"
+@@ -879,7 +908,11 @@ const char KP_GFX_HD_COMPOSITE_FS[] =
  	"        return w;\n"
  	"    }\n"
  	"    vec4 hd = texture(ui_atlas, vec3(at / size, layer));\n"
@@ -1048,7 +1215,7 @@ index c625987..112afd7 100644
  	"}\n"
  	"void main()\n"
  	"{\n"
-@@ -893,8 +897,20 @@ const char KP_GFX_HD_COMPOSITE_FS[] =
+@@ -893,10 +926,26 @@ const char KP_GFX_HD_COMPOSITE_FS[] =
  	"        return;\n"
  	"    }\n"
  	"    vec3 world = texture(hd_target, var_texcoord0).rgb;\n"
@@ -1070,8 +1237,14 @@ index c625987..112afd7 100644
 +	"    }\n"
  	"    ivec2 at = clamp(ivec2(floor(var_texcoord0 * source_size.xy)), ivec2(0), ivec2(source_size.xy) - 1);\n"
  	"    ivec2 from_top = ivec2(at.x, int(source_size.y) - 1 - at.y);\n"
++#ifdef __EMSCRIPTEN__
++	"    float edge = edge_index(from_top);\n"
++	"    if (edge > 0.0) world = colour(edge);\n"
++#endif
  	"    ivec2 in_cursor = from_top - ivec2(cursor.xy);\n"
-@@ -942,7 +958,7 @@ const char KP_GFX_HD_COMPOSITE_FS[] =
+ 	"    if (in_cursor.x >= 0 && in_cursor.y >= 0 && in_cursor.x < int(cursor.z) && in_cursor.y < int(cursor.w)) {\n"
+ 	"        float c = texelFetch(ui_cursor, in_cursor, 0).r;\n"
+@@ -942,7 +991,7 @@ const char KP_GFX_HD_COMPOSITE_FS[] =
  	"            }\n"
  	"        }\n"
  	"        if (!replaced && texel.g >= 0.75) world = c;\n"
@@ -1101,7 +1274,7 @@ index fc5a816..977dd79 100644
  	h -= close_room;
  	pw = w - 36;
 diff --git a/native/kp_present/kp_phone_hud.h b/native/kp_present/kp_phone_hud.h
-index 2247017..e7b7edf 100644
+index 2247017..17ea2a6 100644
 --- a/native/kp_present/kp_phone_hud.h
 +++ b/native/kp_present/kp_phone_hud.h
 @@ -42,6 +42,96 @@ int kp_canvas_phone_point(const KpCanvas *c, int32_t dialog, int32_t lx, int32_t
@@ -1299,7 +1472,7 @@ index 2247017..e7b7edf 100644
  	if (label && *label && (button->flags & KP_UI_CAPTION_PREFIX)) label++;
  	(void)phone_menu_label(label, plate.x, plate.y, plate.w, plate.h, 19, 0);
  	native = control_rect(button);
-@@ -102,41 +239,140 @@ static void hud_portrait(KpCanvas *c, KpUi *ui, PhoneBox box)
+@@ -102,43 +239,145 @@ static void hud_portrait(KpCanvas *c, KpUi *ui, PhoneBox box)
  	bezel.h = phone_min(d->bitmap.h, video.y + video.h + 5) - bezel.y;
  	if (bezel.w <= 0 || bezel.h <= 0) return;
  	dest = phone_box(box.x, box.y, box.w, box.w * bezel.h / bezel.w);
@@ -1385,15 +1558,15 @@ index 2247017..e7b7edf 100644
 -		if ((k->flags & KP_UI_VISIBLE) && style) {
 -			PhoneBox label = scale_rect(control_rect(k), source, info);
 -			(void)phone_menu_label(k->text, label.x, label.y, label.w, label.h, style, 0);
-+static void hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area)
++static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area)
 +{
 +	const KpUiControl *name = NULL, *wire = NULL, *progress = NULL;
 +	const KpUiControl *vitals[2], *details[8], *slots[15];
 +	const uint8_t *work;
 +	int status = ui->status.panel, nv = 0, nd = 0, ns = 0;
 +	const int line = 21, gap = 6;
-+	int y = area.y, slots_y, rail, text_x, text_width;
-+	if (!ui->hud.selection_count || status < 0 || area.w < 76 || area.h < 36) return;
++	int y = area.y, slots_y, rail, text_x, text_width, bottom = area.y;
++	if (!ui->hud.selection_count || status < 0 || area.w < 76 || area.h < 36) return bottom;
 +	for (int id = ui->controls[status].child; id >= 0; id = ui->controls[id].next) {
 +		const KpUiControl *control = &ui->controls[id];
 +		switch (kp_ui_web_status_part(ui, control)) {
@@ -1417,6 +1590,7 @@ index 2247017..e7b7edf 100644
 +		PhoneBox source = control_rect(wire);
 +		PhoneBox art = phone_fit(phone_box(area.x, y, rail, 66), source.w, source.h);
 +		hud_status_art(c, ui, status, wire, art, 0);
++		bottom = y + 66 + nv * line;
 +		for (int j = 0; j < nv; j++)
 +			(void)phone_menu_label(vitals[j]->text, area.x, y + 66 + j * line, rail, line,
 +				kp_ui_web_status_kind(ui, vitals[j]), 0);
@@ -1460,14 +1634,18 @@ index 2247017..e7b7edf 100644
 +		int rows = (ns + columns - 1) / columns;
 +		int side = phone_min(54, phone_min((width - (columns - 1) * gap) / columns,
 +			(area.y + area.h - slots_y - (rows - 1) * gap) / rows));
++		if (side > 0) bottom = phone_max(bottom, slots_y + rows * side + (rows - 1) * gap);
 +		if (side > 0) for (int j = 0; j < ns; j++) {
 +			PhoneBox box = phone_box(left + (j % columns) * (side + gap),
 +				slots_y + (j / columns) * (side + gap), side, side);
 +			hud_status_art(c, ui, status, slots[j], box, 1);
  		}
  	}
++	return phone_max(bottom, slots_y);
  }
-@@ -161,7 +397,10 @@ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
+ 
+ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
+@@ -161,7 +400,10 @@ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
  		int label_x = x + side + 4;
  		if (kp_ui_web_resource_icon(ui, k, &icon)) {
  			PhoneBox art = phone_box(x, area.y + (area.h - side) / 2, side, side);
@@ -1479,7 +1657,7 @@ index 2247017..e7b7edf 100644
  		}
  		(void)phone_menu_label(k->text, label_x, area.y, slot - side - 5, area.h,
  			kp_ui_web_resource_label(ui, k, NULL) + 5, 0);
-@@ -172,7 +411,7 @@ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
+@@ -172,7 +414,7 @@ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
  		PhoneBox box = control_rect(k), dst;
  		if (!(k->flags & KP_UI_VISIBLE) || !k->text || kp_ui_web_resource_label(ui, k, NULL)) continue;
  		dst = phone_box(area.x + (area.w - box.w) / 2, area.y + area.h - 1, box.w, box.h);
@@ -1488,7 +1666,7 @@ index 2247017..e7b7edf 100644
  	}
  }
  
-@@ -191,12 +430,15 @@ static void hud_commands(KpCanvas *c, KpUi *ui, PhoneBox safe, int side, int gap
+@@ -191,12 +433,15 @@ static void hud_commands(KpCanvas *c, KpUi *ui, PhoneBox safe, int side, int gap
  		row = slot / 3;
  		column = slot % 3;
  		cancel = !cancellation && kp_ui_card_is_cancel(ui, k);
@@ -1506,33 +1684,66 @@ index 2247017..e7b7edf 100644
  		native = source;
  		native.x += d->left;
  		native.y += d->top;
-@@ -212,12 +454,20 @@ static void hud_messages(KpCanvas *c, KpUi *ui, PhoneBox column)
- 	if (line_width < 60 || column.h <= 0) return;
- 	tip = kp_ui_tooltip(ui, &x, &y, &w, &h);
- 	if (tip && w > 0 && h > 0 && w <= tip->w && h <= tip->h) {
+@@ -204,21 +449,47 @@ static void hud_commands(KpCanvas *c, KpUi *ui, PhoneBox safe, int side, int gap
+ 	}
+ }
+ 
+-static void hud_messages(KpCanvas *c, KpUi *ui, PhoneBox column)
++static void hud_tooltip(KpUi *ui, PhoneBox safe, PhoneBox resource, PhoneBox unit, int unit_bottom,
++	PhoneBox mini, PhoneBox face, int has_face, int landscape)
+ {
+-	const KpUiSurface *tip;
++	const int gap = 10;
+ 	int x, y, w, h;
+-	int line_width = column.w, line_x = column.x, top = column.y, bottom = column.y + column.h;
+-	if (line_width < 60 || column.h <= 0) return;
+-	tip = kp_ui_tooltip(ui, &x, &y, &w, &h);
+-	if (tip && w > 0 && h > 0 && w <= tip->w && h <= tip->h) {
 -		int width = phone_min(line_width, w * 7 / 5), height = phone_min((bottom - top) / 2, h * width / w);
 -		if (height > 0) {
 -			PhoneBox dest = phone_box(line_x + (line_width - width) / 2, bottom - height, width, height);
 -			phone_blit(&c->canvas, tip, phone_box(0, 0, w, h), dest, 0);
 -			bottom -= height + 6;
-+		int width = phone_min(line_width, phone_max(342, w * 7 / 5));
-+		uint32_t resources[KP_UI_TOOLTIP_RESOURCES][2] = {{0}};
-+		int count = kp_ui_card_tooltip_resources(ui, resources);
-+		const KpUiFile *art = kp_ui_file(ui->grps, ui->grp_count, "game\\icons.grp");
-+		for (int i = 0; art && i < count; i++) {
-+			const uint8_t *pixels;
-+			int32_t iw, ih;
-+			int frame = resources[i][0];
-+			if (kp_ui_grp_bitmap(art->data, art->size, frame, &iw, &ih, &pixels) == 0)
-+				phone_resource_icon(frame, pixels, iw, ih, ui->effects.palette);
++	const KpUiSurface *tip = kp_ui_tooltip(ui, &x, &y, &w, &h);
++	if (!tip || w <= 0 || h <= 0 || w > tip->w || h > tip->h) return;
++	int width = phone_min(safe.w, phone_max(342, w * 7 / 5));
++	int center = safe.x + safe.w / 2;
++	int top = phone_max(unit_bottom, resource.y + resource.h) + gap;
++	if (landscape) {
++		int left = unit_bottom > unit.y ? unit.x + unit.w + gap : safe.x;
++		int right = (has_face ? face.x : mini.x) - gap;
++		if (right - left >= 155) {
++			width = phone_min(width, right - left);
++			center = phone_max(left + width / 2, phone_min(resource.x + resource.w / 2, right - (width + 1) / 2));
++			top = resource.y + resource.h + gap;
  		}
-+		int reserved = phone_tooltip(ui->tooltip.text, line_x + (line_width - width) / 2, top, width, bottom - top,
-+			&resources[0][0], count);
-+		bottom -= reserved + 6;
  	}
++	x = center - width / 2;
++	if (x + width + gap > mini.x) top = phone_max(top, mini.y + mini.h + gap);
++	if (has_face && x + width + gap > face.x) top = phone_max(top, face.y + face.h + gap);
++	h = phone_min(230, safe.y + safe.h - top);
++	if (h <= 0) return;
++	uint32_t resources[KP_UI_TOOLTIP_RESOURCES][2] = {{0}};
++	int count = kp_ui_card_tooltip_resources(ui, resources);
++	const KpUiFile *art = kp_ui_file(ui->grps, ui->grp_count, "game\\icons.grp");
++	for (int i = 0; art && i < count; i++) {
++		const uint8_t *pixels;
++		int32_t iw, ih;
++		int frame = resources[i][0];
++		if (kp_ui_grp_bitmap(art->data, art->size, frame, &iw, &ih, &pixels) == 0)
++			phone_resource_icon(frame, pixels, iw, ih, ui->effects.palette);
++	}
++	phone_tooltip(ui->tooltip.text, x, top, width, h, &resources[0][0], count);
++}
++
++static void hud_messages(KpCanvas *c, KpUi *ui, PhoneBox column)
++{
++	int line_width = column.w, line_x = column.x, top = column.y, bottom = column.y + column.h;
++	if (line_width < 60 || column.h <= 0) return;
  	if (ui->hud.textbox >= 0) {
  		const KpUiControl *box = &ui->controls[ui->hud.textbox];
-@@ -226,7 +476,7 @@ static void hud_messages(KpCanvas *c, KpUi *ui, PhoneBox column)
+ 		if (box->bitmap.pixels && box->bitmap.w > 0 && box->bitmap.h > 0) {
+@@ -226,7 +497,7 @@ static void hud_messages(KpCanvas *c, KpUi *ui, PhoneBox column)
  			if (ink.w > 0 && ink.h > 0) {
  				int width = phone_min(box->bitmap.w, line_width), height = box->bitmap.h * width / box->bitmap.w;
  				PhoneBox dest = phone_box(line_x + (line_width - width) / 2, bottom - height, width, height);
@@ -1541,7 +1752,7 @@ index 2247017..e7b7edf 100644
  				if (ui->hud.textbox_mode != 0) phone_hud_hit(c, ui->hud.textbox, control_rect(box), dest);
  				bottom -= height + 4;
  			}
-@@ -275,7 +525,7 @@ static void hud_leaderboard(KpCanvas *c, KpUi *ui, PhoneBox mini)
+@@ -275,7 +546,7 @@ static void hud_leaderboard(KpCanvas *c, KpUi *ui, PhoneBox mini)
  	dest.h = content.h * dest.w / content.w;
  	dest.x = mini.x + mini.w - dest.w;
  	dest.y = mini.y + mini.h + 6;
@@ -1550,7 +1761,7 @@ index 2247017..e7b7edf 100644
  }
  
  static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int count, PhoneBox bounds)
-@@ -291,7 +541,14 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+@@ -291,7 +562,14 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
  	if (safe.w < 260 || safe.h < 265) return 0;
  	button = phone_min(button, (safe.h - row - 48) / 4);
  	mini = phone_box(safe.x + safe.w - map, safe.y + (landscape ? 0 : row + gap), map, map);
@@ -1566,7 +1777,7 @@ index 2247017..e7b7edf 100644
  	mid = safe.x + safe.w / 2;
  	resource_right = menu.x - gap;
  	/* Landscape has the minimap beside Menu. Shift the centred band only if it would overlap. */
-@@ -301,18 +558,18 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+@@ -301,18 +579,18 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
  		safe.y, resource_w, row);
  	face_w = phone_min(menu_width, phone_max(67, map * 59 / 100));
  	face = landscape ? phone_box(mini.x - gap - face_w, safe.y + row + gap, face_w, face_w) :
@@ -1591,12 +1802,26 @@ index 2247017..e7b7edf 100644
  		int width = phone_min(safe.w - 16, 610);
  		messages = phone_box(safe.x + (safe.w - width) / 2, top, width, messages_y - top);
  	}
-@@ -333,7 +590,7 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
- 	hud_unit(c, ui, unit);
+@@ -325,15 +603,19 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ 	kp_ui_canvas_game_view(ui, &c->canvas, 0, 0);
+ 	hud_minimap(c, ui, mini);
+ 	PhoneBox leaderboard = mini;
+-	if (!landscape && ui->portrait.control >= 0 && (ui->controls[ui->portrait.control].flags & KP_UI_VISIBLE))
++	int has_face = ui->portrait.control >= 0 && (ui->controls[ui->portrait.control].flags & KP_UI_VISIBLE);
++	if (!landscape && has_face)
+ 		leaderboard.h = face.y + face.h - mini.y;
+ 	hud_leaderboard(c, ui, leaderboard);
+ 	hud_menu(c, ui, menu);
+ 	hud_resources(c, ui, resource);
+-	hud_unit(c, ui, unit);
++	int unit_bottom = hud_unit(c, ui, unit);
  	hud_portrait(c, ui, face);
  	hud_commands(c, ui, safe, button, gap);
 -	hud_messages(c, ui, messages);
-+	if (!ui->menu_depth) hud_messages(c, ui, messages);
++	if (!ui->menu_depth) {
++		hud_tooltip(ui, safe, resource, unit, unit_bottom, mini, face, has_face, landscape);
++		hud_messages(c, ui, messages);
++	}
  
  	for (int i = 0; i < count; i++) {
  		int dialog = panels[i].dialog;
@@ -1614,7 +1839,7 @@ index b25d355..fe12e85 100644
  	int32_t dialog, sx, sy, sw, sh, x, y, w, h;
  } KpHudSlice;
 diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
-index 2cccae1..837c924 100644
+index 2cccae1..dd939bc 100644
 --- a/native/kp_present/kp_responsive.h
 +++ b/native/kp_present/kp_responsive.h
 @@ -23,6 +23,14 @@ EM_JS(int, phone_menu_label, (const uint8_t *text, int x, int y, int w, int h, i
@@ -1625,9 +1850,9 @@ index 2cccae1..837c924 100644
 +	Module.kpLauncher?.menuUI?.resourceIcon(frame, HEAPU8.subarray(pixels, pixels + w * h), w, h,
 +		HEAPU8.subarray(palette, palette + 1024));
 +})
-+EM_JS(int, phone_tooltip, (const uint8_t *text, int x, int y, int w, int h, const uint32_t *costs, int count), {
++EM_JS(void, phone_tooltip, (const uint8_t *text, int x, int y, int w, int h, const uint32_t *costs, int count), {
 +	const data = HEAPU32.subarray(costs / 4, costs / 4 + count * 2);
-+	return Module.kpLauncher?.menuUI?.tooltip(UTF8ToString(text), x, y, w, h, data) || 0;
++	Module.kpLauncher?.menuUI?.tooltip(UTF8ToString(text), x, y, w, h, data);
 +})
  EM_JS(int, phone_menu_missions, (int expansion, int race, int x, int y, int w, int h, int back), {
  	const menu = Module.kpLauncher?.menuUI;

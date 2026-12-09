@@ -471,9 +471,9 @@ body:has(#canvas:not([hidden])) {
   overflow-wrap: anywhere;
   overflow: auto;
   color: #e5eef3;
-  background: #0a131df0;
+  background: #0a131d66;
   padding: 7px 9px;
-  border: 1px solid #657e8c;
+  border: 1px solid #657e8c80;
   border-radius: 2px;
 }
 .game-resource-list {
