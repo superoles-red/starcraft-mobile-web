@@ -1,5 +1,6 @@
 import { createGameMenu } from './game-menu.js';
 import { getLibrary, importLibrary } from './local-library.js';
+import { bonusKey, bonusOpen } from './bonus-campaigns.js';
 import { applyGameUpdate, createGameFiles, missionPattern, recoverImportedProgress, saveDetails, saveIdentity } from './game-files.js';
 
 const launcher = document.getElementById('launcher');
@@ -34,6 +35,8 @@ try {
 }
 if (!Array.isArray(progress.completed)) progress.completed = [];
 if (!Array.isArray(progress.unlocked)) progress.unlocked = [];
+if (!Array.isArray(progress.bonusCompleted)) progress.bonusCompleted = [];
+if (!Array.isArray(progress.bonusUnlocked)) progress.bonusUnlocked = [];
 
 function updateProgress() {
   localStorage.setItem(progressKey, JSON.stringify(progress));
@@ -263,7 +266,7 @@ function currentChoice(engineName, maps) {
   if (missionPattern.test(engineName)) return campaignChoice(engineName);
   const filename = engineName.split('/').at(-1);
   const map = maps.find(entry => entry.filename === filename);
-  if (map) return { name: 'Случайная карта', mapName: map.name, filename };
+  if (map) return {mapName: map.name, filename, ...(map.bonus ? {bonus: bonusKey(map.bonus, filename)} : {})};
   const saved = progress.save;
   if (saved?.mapName && (saved.filename === filename || /^launcher\.sc[mx]$/.test(filename))) return saved;
   return null;
@@ -314,7 +317,10 @@ async function launch(mission = '') {
   const config = {
     nativeMenu: true,
     contactLost() { return Number.isFinite(lastContactEnd) && performance.now() - lastContactEnd >= 100; },
-    hasMaps: Boolean(maps.length),
+    hasMaps: maps.some(map => !map.bonus),
+    hasBonus: maps.some(map => map.bonus),
+    bonusOpen: (folder, file) => bonusOpen(progress, folder, file),
+    bonusCompleted: (folder, file) => progress.bonusCompleted.includes(bonusKey(folder, file)),
     hasSave: Boolean(progress.save),
     ...saveDetails(null, progress),
     gameFilesNotice: filesNotice ? {message: filesNotice, confirm: false} : null,
@@ -372,6 +378,16 @@ async function launch(mission = '') {
           if (!progress.completed.includes(activeGame.id)) progress.completed.push(activeGame.id);
           if (extra && !progress.unlocked.includes(extra)) progress.unlocked.push(extra);
         }
+        if (activeGame?.bonus && value === 3) {
+          const [folder] = activeGame.bonus.split('/');
+          const nextFile = extra?.replaceAll('\\', '/').split('/').at(-1)?.toLowerCase();
+          const next = maps.find(map => map.bonus === folder && map.filename.toLowerCase() === nextFile);
+          if (!progress.bonusCompleted.includes(activeGame.bonus)) progress.bonusCompleted.push(activeGame.bonus);
+          if (next) {
+            const key = bonusKey(folder, next.filename);
+            if (!progress.bonusUnlocked.includes(key)) progress.bonusUnlocked.push(key);
+          }
+        }
         activeGame = null;
         updateProgress();
       }
@@ -399,7 +415,11 @@ async function launch(mission = '') {
       if (locales) fs.writeFile('/data/' + packPath + localesName, locales, { canOwn: true });
       fs.writeFile('/data/generated/web_sizes.txt', sizes);
       if (mapFiles.length) fs.mkdirTree('/data/maps');
-      for (const map of mapFiles) fs.writeFile('/data/maps/' + map.filename, map.data, { canOwn: true });
+      for (const map of mapFiles) {
+        const folder = map.bonus ? '/data/maps/bonus/' + map.bonus : '/data/maps';
+        if (map.bonus) fs.mkdirTree(folder);
+        fs.writeFile(folder + '/' + map.filename, map.data, {canOwn: true});
+      }
     }],
     onRuntimeInitialized() {
       launcher.hidden = true;

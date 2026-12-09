@@ -1,3 +1,5 @@
+import { bonusFolder } from './bonus-campaigns.js';
+
 // Read a user-selected ZIP in the page. No request is made with the file or its contents.
 const scope = new URL('./', import.meta.url).href;
 const prefix = 'starcraft-web:' + encodeURIComponent(scope) + ':';
@@ -203,6 +205,8 @@ export async function importLibrary(file, onProgress = () => {}) {
     });
     if (entry.map) {
       record.path = 'generated/maps/' + library.maps.length + entry.name.slice(-4).toLowerCase();
+      const folder = bonusFolder(entry.path);
+      if (folder) record.bonus = folder;
       library.maps.push(record);
     } else {
       library.archives.push(record);

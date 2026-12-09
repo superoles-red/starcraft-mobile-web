@@ -50,7 +50,10 @@ def read_maps(archive_path):
             # Use a simple local URL even when a map has spaces or punctuation in its name.
             url = MAP_PREFIX + str(len(maps)) + suffix
             bodies[url] = archive.read(entry)
-            maps.append({"name": path.name, "path": url.lstrip("/")})
+            record = {"name": path.name, "path": url.lstrip("/")}
+            if path.parts[-4:-2] == ("maps", "bonus") and path.parent.name in ("Enslavers", "DarkVengeance", "Scenarios"):
+                record["bonus"] = path.parent.name
+            maps.append(record)
     return maps, bodies
 
 

@@ -1,3 +1,5 @@
+import { bonusFolderTitle, bonusTitle, isBonusKey } from './bonus-campaigns.js';
+
 const prefs = '/prefs';
 const savePath = prefs + '/launcher.kpsave';
 const profilePath = prefs + '/profile.kpprof';
@@ -24,9 +26,14 @@ const validTimestamp = value => Number.isSafeInteger(value) && value > 0 && valu
 const mapName = value => typeof value === 'string' && value.length <= 512 && /\.sc[mx]$/i.test(value) && !/[\x00-\x1f]/.test(value);
 
 function cleanProgress(value) {
-  const missionList = list => [...new Set(Array.isArray(list) ? list.filter(id =>
-    typeof id === 'string' && missionPattern.test(id)).slice(0, 256) : [])];
-  const progress = {completed: missionList(value?.completed), unlocked: missionList(value?.unlocked)};
+  const cleanList = (list, valid) => [...new Set(Array.isArray(list) ? list.filter(valid).slice(0, 256) : [])];
+  const mission = id => typeof id === 'string' && missionPattern.test(id);
+  const progress = {
+    completed: cleanList(value?.completed, mission),
+    unlocked: cleanList(value?.unlocked, mission),
+    bonusCompleted: cleanList(value?.bonusCompleted, isBonusKey),
+    bonusUnlocked: cleanList(value?.bonusUnlocked, isBonusKey),
+  };
   const slot = value?.save;
   if (typeof slot?.id === 'string' && missionPattern.test(slot.id)) {
     progress.save = {id: slot.id};
@@ -36,6 +43,7 @@ function cleanProgress(value) {
       ...(mapName(slot.filename) && !/[\\/]/.test(slot.filename) ? {filename: slot.filename} : {}),
     };
   }
+  if (progress.save && isBonusKey(slot?.bonus)) progress.save.bonus = slot.bonus;
   if (progress.save && validTimestamp(slot.savedAt)) progress.save.savedAt = slot.savedAt;
   return progress;
 }
@@ -82,7 +90,9 @@ export function saveDetails(fs, progress) {
   if (!save) return {saveTitle: '', saveTime: '', saveMission: ''};
   const mission = missionPattern.exec(save.id || '');
   const campaign = save.id?.startsWith('exp') ? 'Brood War' : 'StarCraft';
-  const title = mission ? campaign + ' / ' + mission[1][0].toUpperCase() + mission[1].slice(1) : save.mapName;
+  const [folder, file] = isBonusKey(save.bonus) ? save.bonus.split('/') : [];
+  const title = mission ? campaign + ' / ' + mission[1][0].toUpperCase() + mission[1].slice(1) :
+    folder ? bonusFolderTitle(folder, false) + ' / ' + bonusTitle(file) : save.mapName;
   const timestamp = save.savedAt ?? (fs?.analyzePath(savePath).exists ? fs.stat(savePath).mtime.getTime() : null);
   const saveTime = validTimestamp(timestamp) ? new Intl.DateTimeFormat('en-GB', {
     dateStyle: 'medium', timeStyle: 'short',

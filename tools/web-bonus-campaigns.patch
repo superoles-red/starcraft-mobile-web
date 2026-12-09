@@ -1,0 +1,254 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index 44e4d38..b6423c9 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -272,6 +272,8 @@ static void launcher_result(KpFlow *f)
+ 		kp_campaign_after_game(&f->data->campaign, &run, &progress, f->result,
+ 			(const char *)f->session->g->trig.next_scenario, &step, ids, &count, KP_APP_STEP_CINEMATICS);
+ 		if (step.kind == KP_CAMPAIGN_STEP_MISSION) kp_campaign_mission_name(&f->data->campaign, step.mission, next, sizeof next);
++	} else if (f->result == RESULT_VICTORY && f->current == KP_FLOW_CUSTOM) {
++		(void)kp_text_from_legacy((const char *)f->session->g->trig.next_scenario, next, sizeof next);
+ 	}
+ 	launcher_event("result", current_name(f), f->result, next);
+ }
+@@ -1412,6 +1414,10 @@ static int entry_bases(const KpFlow *f, const KpUiMenus *m, char bases[CUSTOM_BA
+ 		snprintf(root, sizeof root, "%s", bases[k]);
+ 		snprintf(bases[k], ENTRY_PATH, "%s/%s", root, dir);
+ 	}
++	if (f->ui->launcher_bonus) {
++		snprintf(bases[0], ENTRY_PATH, "/data/maps/bonus%s%s", *dir ? "/" : "", dir);
++		return 1;
++	}
+ 	return n;
+ }
+ 
+@@ -1546,6 +1552,8 @@ static int list_entries(void *host, KpUi *ui)
+ 	for (k = 0; k < nf && m->entry_count < KP_UI_MAP_ENTRIES; k++) {
+ 		KpUiMapEntry *e = &m->entries[m->entry_count];
+ 		if (!listable(folders[k].name, sizeof e->file)) continue;
++		if (ui->single_slot && !ui->launcher_bonus && !m->map_dir[0] &&
++			kp_compare_nocase(folders[k].name, "bonus") == 0) continue;
+ 		memset(e, 0, sizeof *e);
+ 		e->kind = KP_UI_ENTRY_FOLDER;
+ 		snprintf(e->file, sizeof e->file, "%s", folders[k].name);
+@@ -1887,7 +1895,7 @@ static uint16_t check_map(void *host, int index, int *local_slot)
+ 		say(f, "map %s: %s", m->entries[index].file, e.msg);
+ 		return STR_NOT_VALID;
+ 	}
+-	rc = kp_data_map_mission(&map, custom_load_of(m->create.record), &mission, &e);
++	rc = kp_data_map_mission(&map, f->ui->launcher_bonus ? KP_CHK_UMS : custom_load_of(m->create.record), &mission, &e);
+ 	kp_data_map_close(&map);
+ 	if (rc != 0) {
+ 		say(f, "map %s: refused: %s", m->entries[index].file, e.msg);
+@@ -2744,6 +2752,9 @@ static int build_scene(KpFlow *f, char *err, size_t err_size)
+ 		if (custom) { /* a custom map's game: row 0, the lobby's setup, the glue's expansion byte (0x457510) */
+ 			st.mission_index = 0;
+ 			st.expansion = f->ui && f->ui->menus.expansion;
++			if (f->launcher && prefix_nocase(f->custom_key, MAP_DIR "/bonus/")) {
++				st.expansion = has_ext(f->custom_key, ".scx");
++			}
+ 			st.has_setup = f->has_custom_setup;
+ 			if (st.has_setup) st.setup = f->custom_setup;
+ 		}
+@@ -3202,7 +3213,9 @@ static int start_custom_game(KpFlow *f, int index, int *back, char *why, size_t
+ 		snprintf(why, why_size, "no map %d", index);
+ 		return -1;
+ 	}
+-	if (custom_lobby(f, path, m->entries[index].file, c->record, c->local_race, c->melee ? c->races : NULL, why,
++	const int bonus = f->ui->launcher_bonus;
++	if (custom_lobby(f, path, m->entries[index].file, bonus ? KP_TEMPLATE_UMS : c->record,
++			bonus ? KP_RACE_NONE : c->local_race, !bonus && c->melee ? c->races : NULL, why,
+ 			why_size) != 0) {
+ 		return -1;
+ 	}
+@@ -4878,6 +4891,7 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
+ 			f->ui->slot_available = launcher_option("hasSave") && file_there("/prefs/launcher.kpsave");
+ 			if (f->ui->slot_available) launcher_save_details(f);
+ 			f->ui->maps_available = launcher_option("hasMaps") != 0;
++			f->ui->launcher_bonus_available = launcher_option("hasBonus") != 0;
+ 			f->ui->map_shuffle = (uint32_t)launcher_shuffle();
+ 			f->ui->import_file = NULL; /* only the maps mounted by the host */
+ 			launcher_history(f);
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index 7d1b184..bd75483 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -1636,6 +1636,7 @@ struct KpUi {
+ 	uint8_t result_kind;             /* the result it shows (KP_EVENT_GAME_RESULT's a) */
+ 	uint8_t slot_available, maps_available; /* the single-slot host's resume and local maps */
+ 	uint8_t launcher_panel, launcher_touch;
++	uint8_t launcher_bonus_available, launcher_bonus;
+ 	uint8_t launcher_file;         /* requests picked up by the host without closing the menu */
+ 	uint8_t launcher_movies, launcher_movie; /* available mask and selected History entry */
+ 	uint8_t launcher_missions[256]; /* 0 locked, 1 available, 2 completed, by campaign mission id */
+diff --git a/native/kp_core/src/ui/kp_ui_menus.c b/native/kp_core/src/ui/kp_ui_menus.c
+index 2bff109..c1434a6 100644
+--- a/native/kp_core/src/ui/kp_ui_menus.c
++++ b/native/kp_core/src/ui/kp_ui_menus.c
+@@ -872,7 +872,7 @@ static void launcher_panel(KpUi *ui, int32_t dialog, int panel)
+ 	static const int16_t IDS[] = { 2, 3, 4, 5, 8, 9 };
+ 	static const char *const LABELS[][6] = {
+ 		[KP_UI_LAUNCHER_HOME] = { "Continue", "Campaign", "Random Map", "Options" },
+-		[KP_UI_LAUNCHER_CAMPAIGN] = { NULL, "StarCraft", "Brood War", "Back" },
++		[KP_UI_LAUNCHER_CAMPAIGN] = { NULL, "StarCraft", "Brood War", "Bonus Campaigns", "Back" },
+ 		[KP_UI_LAUNCHER_OPTIONS] = { NULL, "Sound", "Language", "History", "Game Files", "Back" },
+ 		[KP_UI_LAUNCHER_HISTORY] = { NULL, "View StarCraft Intro", "View Brood War Intro",
+ 			"Blizzard Logo", "Show Credits", "Back" },
+@@ -882,7 +882,7 @@ static void launcher_panel(KpUi *ui, int32_t dialog, int panel)
+ 	};
+ 	static const char *const RUSSIAN[][6] = {
+ 		[KP_UI_LAUNCHER_HOME] = { "Продолжить", "Кампания", "Случайная карта", "Опции" },
+-		[KP_UI_LAUNCHER_CAMPAIGN] = { NULL, "StarCraft", "Brood War", "Назад" },
++		[KP_UI_LAUNCHER_CAMPAIGN] = { NULL, "StarCraft", "Brood War", "Дополнительные кампании", "Назад" },
+ 		[KP_UI_LAUNCHER_OPTIONS] = { NULL, "Звук", "Язык", "История", "Файлы игры", "Назад" },
+ 		[KP_UI_LAUNCHER_HISTORY] = { NULL, "Вступление StarCraft", "Вступление Brood War",
+ 			"Заставка Blizzard", "Титры", "Назад" },
+@@ -904,6 +904,7 @@ static void launcher_panel(KpUi *ui, int32_t dialog, int panel)
+ 			if (enabled && !l->list[ru].speech) label = "Русский (текст)";
+ 		}
+ 		if (panel == KP_UI_LAUNCHER_HOME && IDS[k] == 2 && !ui->slot_available) label = NULL;
++		if (panel == KP_UI_LAUNCHER_CAMPAIGN && IDS[k] == 5 && !ui->launcher_bonus_available) label = NULL;
+ 		if (panel == KP_UI_LAUNCHER_HISTORY && k >= 1 && k <= KP_UI_LAUNCHER_MOVIE_COUNT &&
+ 			!(ui->launcher_movies & (1u << (k - 1)))) label = NULL;
+ 		kp_ui_set_control_text(ui, c, (const uint8_t *)label);
+@@ -930,12 +931,21 @@ static int launcher_button(KpUi *ui, int32_t dialog, int result)
+ 			m->expansion = 1;
+ 			m->multiplayer = 0;
+ 			m->create.visited = 0;
++			ui->launcher_bonus = 0;
+ 			ui->result = R_WEB_RANDOM;
+ 			kp_ui_glue_slide_out(ui, dialog);
+ 		}
+ 		break;
+ 	case KP_UI_LAUNCHER_CAMPAIGN:
+-		if (result == 5) target = KP_UI_LAUNCHER_HOME;
++		if (result == 8) target = KP_UI_LAUNCHER_HOME;
++		if (result == 5 && ui->launcher_bonus_available) {
++			m->expansion = 1;
++			m->multiplayer = 0;
++			m->create.visited = 0;
++			ui->launcher_bonus = 1;
++			ui->result = R_WEB_RANDOM;
++			kp_ui_glue_slide_out(ui, dialog);
++		}
+ 		if (result == 3 || result == 4) {
+ 			m->expansion = result == 4;
+ 			m->multiplayer = 0;
+@@ -3098,7 +3108,7 @@ static void refresh_list_at(KpUi *ui, const char *select)
+ 	}
+ 	kp_ui_list_redraw(ui, m->map_list, 1);
+ 	if (m->entry_count == 0) return;
+-	if (ui->single_slot && !select && first_map >= 0 && m->state == STATE_PLAY_CUSTOM) {
++	if (ui->single_slot && !ui->launcher_bonus && !select && first_map >= 0 && m->state == STATE_PLAY_CUSTOM) {
+ 		/* The original map list and race selectors stay interactive. Pick an initial row independently of game RNG. */
+ 		int n = kp_ui_list_count(ui, m->map_list);
+ 		ui->map_shuffle = ui->map_shuffle * 1664525u + 1013904223u;
+@@ -3343,7 +3353,18 @@ static int create_ok(KpUi *ui)
+ 		refresh_list(ui);
+ 		return 0;
+ 	}
+-	if ((refusal = create_game(ui, k)) != 0) {
++	if (ui->launcher_bonus) {
++		int local;
++		refusal = ui->check_map ? ui->check_map(ui->host, k, &local) : STR_CREATE_INVALID;
++		if (!refusal) {
++			c->choice = k;
++			m->replay_choice = -1;
++			return 1;
++		}
++	} else {
++		refusal = create_game(ui, k);
++	}
++	if (refusal != 0) {
+ 		ok_popup(ui, kp_ui_tbl(ui, KP_UI_GLUALL, refusal), create_refused);
+ 		return 0;
+ 	}
+@@ -3396,7 +3417,7 @@ static void create_done(KpUi *ui, int32_t r)
+ 		if (m->replay_choice >= 0) {
+ 			screen_ended(ui, m->state, KP_UI_MENU_REPLAY);
+ 		} else {
+-			c->at_once = (uint8_t)(!selected_ums(ui) || c->replay_read);
++			c->at_once = (uint8_t)(!ui->launcher_bonus && (!selected_ums(ui) || c->replay_read));
+ 			screen_ended(ui, m->state, KP_UI_MENU_CUSTOM);
+ 		}
+ 	} else if (r == R_CREATE_CANCEL || r == -3) {
+@@ -3504,14 +3525,19 @@ static int create_proc(KpUi *ui, KpUiControl *d, KpUiEvent *e)
+ #ifdef __EMSCRIPTEN__
+ #include <emscripten.h>
+ EM_JS(int, web_random_frame, (int x, int y, int w, int h, uint32_t revision, int selected,
+-	const uint8_t *title, const char *facts, const uint8_t *description, int can_start, int can_shuffle), {
++	const uint8_t *title, const char *facts, const uint8_t *description, int can_start, int can_shuffle,
++	const char *bonus_dir, const char *file), {
+ 	const random = Module.kpLauncher?.menuUI?.randomMap;
+ 	if (!random) return 0;
+ 	return random.frame(x, y, w, h, revision, selected, UTF8ToString(title), UTF8ToString(facts),
+-		UTF8ToString(description), can_start, can_shuffle) ? 2 : 1;
++		UTF8ToString(description), can_start, can_shuffle, bonus_dir ? UTF8ToString(bonus_dir) : null,
++		file ? UTF8ToString(file) : "") ? 2 : 1;
+ })
+-EM_JS(void, web_random_map, (const uint8_t *label, int row, int folder), {
+-	Module.kpLauncher.menuUI.randomMap.map(UTF8ToString(label), row, folder);
++EM_JS(void, web_random_map, (const uint8_t *label, int row, int kind, const char *file), {
++	Module.kpLauncher.menuUI.randomMap.map(UTF8ToString(label), row, kind, UTF8ToString(file));
++})
++EM_JS(int, web_bonus_open, (const char *dir, const char *file), {
++	return Module.kpLauncher.bonusOpen(UTF8ToString(dir), UTF8ToString(file));
+ })
+ EM_JS(void, web_random_selection, (void), {
+ 	Module.kpLauncher.menuUI.randomMap.showSelection();
+@@ -3550,6 +3576,7 @@ int kp_ui_menus_random_draw(KpUi *ui, int x, int y, int w, int h)
+ 	KpUiMenus *m = mn(ui);
+ 	int count, result, maps = 0, subtype;
+ 	int selected = selected_entry(ui);
++	const int is_map = random_map_kind(m, selected);
+ 	char facts[144] = "";
+ 	const uint8_t *title = m->map_title;
+ 	if (!web_random_active(ui)) return 0;
+@@ -3564,14 +3591,18 @@ int kp_ui_menus_random_draw(KpUi *ui, int x, int y, int w, int h)
+ 	}
+ 	for (int i = 0; i < m->entry_count; i++) maps += random_map_kind(m, i);
+ 	result = web_random_frame(x, y, w, h, m->map_revision, kp_ui_list_selection(ui, m->map_list),
+-		title, facts, m->map_description, random_map_kind(m, selected), maps > 1);
++		title, facts, m->map_description, is_map, maps > 1, ui->launcher_bonus ? m->map_dir : NULL,
++		is_map ? m->entries[selected].file : NULL);
+ 	if (!result) return 0;
+ 	if (result == 2) {
+-		for (int i = 0; i < count; i++)
+-			web_random_map(kp_ui_list_text(ui, m->map_list, i), i,
+-				!random_map_kind(m, (int)kp_ui_list_data(ui, m->map_list, i)));
++		for (int i = 0; i < count; i++) {
++			const KpUiMapEntry *e = &m->entries[kp_ui_list_data(ui, m->map_list, i)];
++			int kind = e->kind == KP_UI_ENTRY_MAP ? 0 : e->kind == KP_UI_ENTRY_UP && ui->launcher_bonus ? 2 : 1;
++			web_random_map(kp_ui_list_text(ui, m->map_list, i), i, kind, e->file);
++		}
+ 		web_random_selection();
+ 	}
++	if (ui->launcher_bonus) return 1;
+ 	random_field(ui, ID_GAME_TYPE, kp_ui_web_text(ui, "Game Type", "Тип игры"));
+ 	subtype = kp_ui_find_control(ui, m->create_dialog, ID_SUBTYPE_LABEL);
+ 	if (subtype >= 0 && ui->controls[subtype].text)
+@@ -3598,14 +3629,22 @@ void kp_ui_menus_random_action(KpUi *ui, int action)
+ 		int options[KP_UI_LIST_CAPACITY], total = 0;
+ 		for (int i = 0; i < count; i++)
+ 			if (i != selected && random_map_kind(m, (int)kp_ui_list_data(ui, m->map_list, i))) options[total++] = i;
+-		if (!total) return;
++		if (!total || ui->launcher_bonus) return;
+ 		ui->map_shuffle = ui->map_shuffle * 1664525u + 1013904223u;
+ 		kp_ui_list_select(ui, m->map_list, options[ui->map_shuffle % (uint32_t)total]);
+ 		m->map_revision++; /* bring the new selection into view */
+ 		return;
+ 	}
+ 	if (action == -1 || action == -2) {
+-		if (action == -2 && !random_map_kind(m, selected_entry(ui))) return;
++		const int entry = selected_entry(ui);
++		if (action == -1 && ui->launcher_bonus && m->map_dir[0] && m->entries[0].kind == KP_UI_ENTRY_UP) {
++			enter_folder(ui, &m->entries[0]);
++			cr(ui)->preselect[0] = 0;
++			refresh_list(ui);
++			return;
++		}
++		if (action == -2 && (!random_map_kind(m, entry) ||
++			(ui->launcher_bonus && !web_bonus_open(m->map_dir, m->entries[entry].file)))) return;
+ 		ui->result = action == -1 ? R_CREATE_CANCEL : R_CREATE_OK;
+ 		kp_ui_ui_sound(ui, 1);
+ 		(void)kp_ui_send_user(ui, dialog, KP_UI_CLOSE, 0);

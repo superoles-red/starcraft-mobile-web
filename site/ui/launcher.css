@@ -328,6 +328,10 @@ body:has(#canvas:not([hidden])) {
   background: #273b4a;
 }
 .game-map-folder { color: #b0c5d4; }
+.game-bonus-root .game-random-body { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.game-bonus-root .game-random-details { display: none; }
+.game-bonus-completed { display: block; color: #a6d996; font-size: .8em; }
+.game-map-choice:disabled { filter: grayscale(1); opacity: .52; }
 .game-map-title {
   margin: 2px 4px 4px;
   font-size: clamp(18px, 5vmin, 24px);

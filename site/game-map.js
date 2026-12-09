@@ -1,3 +1,5 @@
+import { bonusFolderTitle, bonusTitle } from './bonus-campaigns.js';
+
 function node(tag, className, text) {
   const element = document.createElement(tag);
   element.className = className;
@@ -46,6 +48,7 @@ export function createRandomMap(layer, place, cleanText) {
   layer.append(picker);
 
   let visible = false, revision = -1, selected = -1, previousField = null;
+  let russian = false, bonusDir = null;
   let openField = null, drag = null;
   const changes = [];
   const slots = new Map();
@@ -63,6 +66,17 @@ export function createRandomMap(layer, place, cleanText) {
 
   function write(element, text) {
     if (element.textContent !== text) element.textContent = text;
+  }
+
+  function updateLabels() {
+    const title = bonusDir === null ? (russian ? 'Случайная карта' : 'Random Map') :
+      bonusFolderTitle(bonusDir, russian);
+    screen.setAttribute('aria-label', title);
+    list.setAttribute('aria-label', bonusDir === null ? (russian ? 'Карты' : 'Maps') :
+      (russian ? 'Миссии' : 'Missions'));
+    write(heading, title);
+    write(start, bonusDir === null ? (russian ? 'Начать игру' : 'Start Game') :
+      (russian ? 'Начать миссию' : 'Start Mission'));
   }
 
   function closePicker() {
@@ -161,24 +175,28 @@ export function createRandomMap(layer, place, cleanText) {
   };
 
   return {
-    setLanguage(russian) {
-      const title = russian ? 'Случайная карта' : 'Random Map';
-      screen.setAttribute('aria-label', title);
-      list.setAttribute('aria-label', russian ? 'Карты' : 'Maps');
+    setLanguage(isRussian) {
+      russian = isRussian;
       back.setAttribute('aria-label', russian ? 'Назад' : 'Back');
-      write(heading, title);
       write(shuffle, russian ? 'Другая карта' : 'Shuffle');
-      write(start, russian ? 'Начать игру' : 'Start Game');
+      updateLabels();
     },
     reset() {
       visible = false;
     },
-    frame(x, y, w, h, nextRevision, row, name, attributes, summary, canStart, canShuffle) {
+    frame(x, y, w, h, nextRevision, row, name, attributes, summary, canStart, canShuffle, folder, file) {
       place(screen, x, y, w, h);
       visible = true;
       screen.hidden = false;
       previousField = null;
       for (const field of slots.values()) field.used = false;
+      if (bonusDir !== folder) {
+        bonusDir = folder;
+        updateLabels();
+      }
+      const bonus = bonusDir !== null;
+      const root = bonusDir === '';
+      screen.classList.toggle('game-bonus-root', root);
       const rebuild = revision !== nextRevision;
       if (rebuild) {
         revision = nextRevision;
@@ -190,24 +208,35 @@ export function createRandomMap(layer, place, cleanText) {
         list.children[row]?.setAttribute('aria-current', 'true');
         selected = row;
       }
-      write(mapTitle, cleanText(name));
-      write(facts, cleanText(attributes));
-      write(description, cleanText(summary));
-      start.disabled = !canStart;
+      write(mapTitle, bonus ? (file ? bonusTitle(file) : '') : cleanText(name));
+      write(facts, bonus ? '' : cleanText(attributes));
+      write(description, bonus && !file ? '' : cleanText(summary));
+      start.hidden = root;
+      start.disabled = !canStart || (bonus && !window.Module.kpLauncher.bonusOpen(bonusDir, file));
+      shuffle.hidden = bonus;
       shuffle.disabled = !canShuffle;
       return rebuild;
     },
-    map(name, index, folder) {
-      const title = cleanText(name).replace(/\.(?:scm|scx)$/i, '');
+    map(name, index, kind, file) {
+      const bonus = bonusDir !== null;
+      const title = bonus ? (kind ? bonusFolderTitle(file, russian) : bonusTitle(file)) :
+        cleanText(name).replace(/\.(?:scm|scx)$/i, '');
       const entry = button(title, 'game-map-choice');
-      if (folder) entry.classList.add('game-map-folder');
+      if (kind) entry.classList.add('game-map-folder');
+      entry.hidden = kind === 2;
+      if (bonus && !kind) {
+        entry.disabled = !window.Module.kpLauncher.bonusOpen(bonusDir, file);
+        if (window.Module.kpLauncher.bonusCompleted(bonusDir, file)) {
+          entry.append(node('span', 'game-bonus-completed', russian ? 'Пройдена' : 'Completed'));
+        }
+      }
       if (index === selected) entry.setAttribute('aria-current', 'true');
       entry.onclick = () => selectMap(index);
       list.append(entry);
     },
     showSelection() {
       const current = list.children[selected];
-      if (!current) return;
+      if (!current || current.hidden) return;
       list.scrollTop = current.offsetTop - list.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
     },
     field(id, name, value, options, disabled) {
