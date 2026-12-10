@@ -4,25 +4,25 @@ void cleanGameZipExports();
 
 const copy = {
   en: {
-    title: 'Share build', link: 'Send the game link', copy: 'Copy link', send: 'Share link',
+    title: 'Share build', link: 'Send the game link', send: 'Share link',
     zip: 'Send the build ZIP', prepare: 'Prepare ZIP', share: 'Share ZIP', close: 'Back',
     install: ['On iPhone, ', 'add the game to the Home Screen', '. On Android, ', 'install it from your browser', '.'],
     importZip: ['The link installs the shell. Open it and add ', 'the ZIP you received', ' with the game data.'],
     preparing: 'Preparing ZIP…', missing: 'Add the game ZIP first.',
     failed: 'Could not prepare the ZIP. Check available space and try again.',
-    copied: 'Link copied.', manual: 'Copy the link from this field.',
+    manual: 'Copy the link from this field.',
     unavailable: 'This browser cannot share ZIP files.',
     shareFailed: 'Could not share the ZIP. Try again.',
   },
   ru: {
-    title: 'Поделиться сборкой', link: 'Отправьте ссылку на игру', copy: 'Скопировать ссылку',
+    title: 'Поделиться сборкой', link: 'Отправьте ссылку на игру',
     send: 'Отправить ссылку', zip: 'Передайте ZIP сборки', prepare: 'Подготовить ZIP',
     share: 'Поделиться ZIP', close: 'Назад',
     install: ['На iPhone ', 'добавьте игру на экран «Домой»', '. На Android ', 'установите игру из браузера', '.'],
     importZip: ['По ссылке устанавливается оболочка. Откройте её и добавьте ', 'полученный ZIP', ' с игровыми данными.'],
     preparing: 'Готовим ZIP…', missing: 'Сначала добавьте игровой ZIP.',
     failed: 'Не удалось подготовить ZIP. Проверьте свободное место и попробуйте снова.',
-    copied: 'Ссылка скопирована.', manual: 'Скопируйте ссылку из этого поля.',
+    manual: 'Скопируйте ссылку из этого поля.',
     unavailable: 'Этот браузер не поддерживает отправку ZIP.',
     shareFailed: 'Не удалось поделиться ZIP. Попробуйте ещё раз.',
   },
@@ -67,7 +67,7 @@ export function openShareBuild({ game, url, language, exportZip }) {
 
   add(dialog, 'h2', text.title).id = 'share-build-title';
   const linkSection = add(dialog, 'section');
-  add(linkSection, 'h3', text.link);
+  add(linkSection, 'h3', '1. ' + text.link);
   instructions(linkSection, text.install);
   const linkActions = add(linkSection, 'div', '', 'share-build-actions');
   const linkFeedback = status(linkSection);
@@ -83,21 +83,14 @@ export function openShareBuild({ game, url, language, exportZip }) {
     input.select();
     linkFeedback.textContent = text.manual;
   }
-  button(linkActions, text.copy, async () => {
-    try {
-      await navigator.clipboard.writeText(url);
-      input.hidden = true;
-      linkFeedback.textContent = text.copied;
-    } catch { showLink(); }
-  });
-  const sendLink = button(linkActions, text.send, async () => {
+  button(linkActions, text.send, async () => {
+    if (!navigator.share) return showLink();
     try { await navigator.share({ title: game, text: text.install.join('') + ' ' + text.importZip.join(''), url }); }
     catch (error) { if (error.name !== 'AbortError') showLink(); }
   });
-  sendLink.hidden = !navigator.share;
 
   const zipSection = add(dialog, 'section');
-  add(zipSection, 'h3', text.zip);
+  add(zipSection, 'h3', '2. ' + text.zip);
   instructions(zipSection, text.importZip);
   const zipActions = add(zipSection, 'div', '', 'share-build-actions');
   const zipFeedback = status(zipSection);
