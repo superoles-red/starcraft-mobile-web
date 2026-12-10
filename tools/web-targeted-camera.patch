@@ -1,0 +1,132 @@
+diff --git a/native/kp_app/kp_touch.c b/native/kp_app/kp_touch.c
+index 1a307af..0133256 100644
+--- a/native/kp_app/kp_touch.c
++++ b/native/kp_app/kp_touch.c
+@@ -173,11 +173,17 @@ static void down(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 	t->placing = t->kind == KP_TOUCH_PLACE || t->kind == KP_TOUCH_GHOST;
+ 	/* a panel's touch: the preview is the pointer's again (a host button's moves no pointer) */
+ 	if (t->parked && !t->placing && t->kind != KP_TOUCH_BUTTON) park(t, 0, 0, 0);
+-	if (t->host.map_tap && (t->kind == KP_TOUCH_SELECT || t->kind == KP_TOUCH_ORDER || t->placing)) {
+-		t->map_pair = !t->placing && map_pair_at(t, x, y, now_ms, KP_TOUCH_DOUBLE_DP);
+-		if (!t->map_pair && (t->placing || !map_pair_at(t, x, y, now_ms, 84))) {
+-			map_commit(t);
+-			t->map_pending = 0;
++	if (t->host.map_tap && (t->kind == KP_TOUCH_SELECT || t->kind == KP_TOUCH_ORDER ||
++		t->kind == KP_TOUCH_AIM || t->placing)) {
++		if (t->kind == KP_TOUCH_AIM) {
++			/* A targeted command uses single taps and keeps the ordinary map pan. */
++			t->map_pending = t->box_armed = 0;
++		} else {
++			t->map_pair = !t->placing && map_pair_at(t, x, y, now_ms, KP_TOUCH_DOUBLE_DP);
++			if (!t->map_pair && (t->placing || !map_pair_at(t, x, y, now_ms, 84))) {
++				map_commit(t);
++				t->map_pending = 0;
++			}
+ 		}
+ 		t->state = KP_TOUCH_PRESS_VIEW;
+ 		return;
+@@ -234,7 +240,7 @@ static void move(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 	case KP_TOUCH_PRESS_VIEW:
+ 		if (t->host.map_tap) {
+ 			if (dist(t->start_x, t->start_y, x, y) <= 8 * t->px_per_dp) break;
+-			if (!t->placing && (t->box_armed ||
++			if (t->kind != KP_TOUCH_AIM && !t->placing && (t->box_armed ||
+ 				map_pair_at(t, t->start_x, t->start_y, t->start_ms, 84))) {
+ 				t->state = KP_TOUCH_BOX;
+ 				t->map_pending = t->box_armed = 0;
+@@ -359,8 +365,9 @@ static void up(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 	}
+ 	case KP_TOUCH_PRESS_VIEW: {
+ 		int target = t->host.target(t->host.ud, (int32_t)floor(x), (int32_t)floor(y));
+-		if (t->host.map_tap) map_single_or_double(t, x, y, now_ms, target);
+-		else tap(t, target, x, y, now_ms);
++		if (!t->host.map_tap) tap(t, target, x, y, now_ms);
++		else if (t->kind != KP_TOUCH_AIM) map_single_or_double(t, x, y, now_ms, target);
++		else if (target == KP_TOUCH_AIM) tap(t, target, x, y, now_ms);
+ 		break;
+ 	}
+ 	case KP_TOUCH_PAN:
+diff --git a/tests/c/test_touch.c b/tests/c/test_touch.c
+index 1e66d92..973674b 100644
+--- a/tests/c/test_touch.c
++++ b/tests/c/test_touch.c
+@@ -81,10 +81,9 @@ static void pan(void *ud, int32_t dx, int32_t dy)
+ 	h->pan_y += dy;
+ }
+ 
+-static void zoom(void *ud, double factor, double x, double y)
++static void zoom(void *ud, double factor, double from_x, double from_y, double to_x, double to_y)
+ {
+-	(void)x;
+-	(void)y;
++	pan(ud, (int32_t)(to_x - from_x), (int32_t)(to_y - from_y));
+ 	((Host *)ud)->zoom *= factor;
+ }
+ 
+@@ -280,6 +279,58 @@ static void aim_follows_and_clicks_at_the_lift(KpT *T)
+ 	kp_t_ok(T, !h.aim_shown, "the cursor hides after");
+ }
+ 
++static int web_map_tap(void *ud, int action, int32_t x, int32_t y, int subject)
++{
++	(void)ud;
++	(void)action;
++	(void)x;
++	(void)y;
++	(void)subject;
++	return 0;
++}
++
++static void web_aim_allows_panning_until_a_tap(KpT *T)
++{
++	KpTouch t;
++	Host h;
++	static const int CLICK[] = { KP_UI_MOUSE_MOVE, KP_UI_LEFT_DOWN, KP_UI_LEFT_UP };
++	start(&t, &h, KP_TOUCH_AIM);
++	t.host.map_tap = web_map_tap;
++
++	kp_touch_event(&t, KP_TOUCH_DOWN, 1, 100, 100, 1000);
++	kp_touch_event(&t, KP_TOUCH_MOVE, 1, 150, 130, 1050);
++	kp_touch_event(&t, KP_TOUCH_UP, 1, 150, 130, 1100);
++	kp_t_ok(T, h.pan_x && h.pan_y, "drag pans while aiming");
++	kp_t_eq(T, h.count, 0, "drag sends no click");
++
++	h.pan_x = h.pan_y = 0;
++	kp_touch_event(&t, KP_TOUCH_DOWN, 2, 150, 130, 1200);
++	kp_touch_event(&t, KP_TOUCH_UP, 2, 200, 160, 1250);
++	kp_t_ok(T, h.pan_x && h.pan_y, "lift beyond the slop still pans");
++	kp_t_eq(T, h.count, 0, "lift beyond the slop sends no click");
++
++	kp_touch_event(&t, KP_TOUCH_DOWN, 3, 210, 165, 1280);
++	kp_touch_event(&t, KP_TOUCH_DOWN, 4, 250, 165, 1285);
++	kp_touch_event(&t, KP_TOUCH_MOVE, 4, 270, 165, 1290);
++	kp_touch_event(&t, KP_TOUCH_UP, 4, 270, 165, 1295);
++	kp_touch_event(&t, KP_TOUCH_UP, 3, 210, 165, 1299);
++	kp_t_ok(T, h.zoom > 1, "a second finger can zoom while aiming");
++	kp_t_eq(T, h.count, 0, "pinch sends no click");
++
++	kp_touch_event(&t, KP_TOUCH_DOWN, 3, 210, 165, 1300);
++	h.kind = KP_TOUCH_PANEL;
++	kp_touch_event(&t, KP_TOUCH_UP, 3, 211, 166, 1350);
++	kp_t_eq(T, h.count, 0, "lift over a panel cannot confirm");
++
++	h.kind = KP_TOUCH_AIM;
++	kp_touch_event(&t, KP_TOUCH_DOWN, 4, 210, 165, 1400);
++	kp_t_eq(T, h.count, 0, "the press alone sends no click");
++	kp_touch_event(&t, KP_TOUCH_UP, 4, 211, 166, 1450);
++	kp_t_ok(T, events_are(&h, 0, 3, CLICK), "a tap confirms at the lift");
++	kp_t_eq(T, h.x[1], 211, "confirmed x");
++	kp_t_eq(T, h.y[1], 166, "confirmed y");
++}
++
+ /* A building's placement: the preview follows the finger and stays where it was lifted, no click; a tap elsewhere
+  * moves it there; a drag on it moves it along with the finger's offset; a tap on it places it there (a click at the
+  * preview's point, not the tap's); the placement's end hides the parked preview. */
+@@ -625,6 +676,7 @@ static const KpTest TESTS[] = {
+ 	{ "double_tap_selects_the_kind", double_tap_selects_the_kind, 0 },
+ 	{ "drag_is_the_box", drag_is_the_box, 0 },
+ 	{ "aim_follows_and_clicks_at_the_lift", aim_follows_and_clicks_at_the_lift, 0 },
++	{ "web_aim_allows_panning_until_a_tap", web_aim_allows_panning_until_a_tap, 0 },
+ 	{ "placement_waits_for_a_tap_on_it", placement_waits_for_a_tap_on_it, 0 },
+ 	{ "anchored_preview_is_parked", anchored_preview_is_parked, 0 },
+ 	{ "parked_preview_stays_through_a_pan", parked_preview_stays_through_a_pan, 0 },
