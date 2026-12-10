@@ -19,6 +19,8 @@ const uiName = 'starcraft-ui.kpd';
 const packPath = 'generated/repack/';
 const params = new URLSearchParams(location.search);
 const localHost = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+const android = navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent);
+const displayMode = matchMedia('(display-mode: standalone), (display-mode: minimal-ui), (display-mode: window-controls-overlay)');
 const progressKey = 'starcraft-mobile.launcher';
 const raceLabels = { terran: 'Терраны', zerg: 'Зерги', protoss: 'Протоссы' };
 let library;
@@ -492,8 +494,51 @@ window.addEventListener('keydown', event => {
   if (/^F([1-9]|10)$/.test(event.key) || ((event.ctrlKey || event.altKey) && /^[a-z\d]$/i.test(event.key))) event.preventDefault();
 }, true);
 
+function showAndroidInstall() {
+  const gate = document.getElementById('install-android');
+  const button = document.getElementById('install-app');
+  const hint = document.getElementById('install-android-hint');
+  let deferredPrompt;
+
+  function showOpenInstructions() {
+    deferredPrompt = undefined;
+    button.hidden = hint.hidden = true;
+    gate.querySelector('h2').textContent = 'Откройте установленное приложение';
+  }
+
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    deferredPrompt = event;
+    button.hidden = false;
+  });
+  window.addEventListener('appinstalled', showOpenInstructions);
+  button.addEventListener('click', async () => {
+    const prompt = deferredPrompt;
+    if (!prompt) return;
+    deferredPrompt = undefined;
+    button.hidden = true;
+    try {
+      await prompt.prompt();
+      if ((await prompt.userChoice).outcome === 'accepted') showOpenInstructions();
+    } catch {
+      // The Chrome menu remains available when there is no native prompt.
+    }
+  });
+  displayMode.addEventListener('change', event => {
+    if (event.matches) location.reload();
+  });
+  shell('');
+  gate.hidden = false;
+  // Chrome can prepare the shell before the player installs or selects a ZIP.
+  enableWorker().catch(error => console.warn('StarCraft install shell:', error));
+}
+
 async function openLibrary() {
-  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const standalone = navigator.standalone === true || displayMode.matches;
+  if (android && !standalone && !(localHost && params.has('zip'))) {
+    showAndroidInstall();
+    return;
+  }
   if (params.get('install') === 'iphone' && 'standalone' in navigator && !standalone) {
     document.getElementById('install-hint').hidden = false;
     shell('');

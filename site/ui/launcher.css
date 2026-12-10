@@ -64,6 +64,21 @@ body:has(#canvas:not([hidden])) {
   margin: 0;
 }
 
+#install-android {
+  display: grid;
+  justify-items: center;
+  gap: 1rem;
+  width: min(100%, 29rem);
+}
+#install-android h2 { margin: 0; font-size: 1.25rem; color: #bfeaa9; }
+#install-app {
+  padding-inline: 1.1rem;
+  background: #243921;
+  color: #e3f7db;
+  border: 1px solid #8bab77;
+  border-radius: 4px;
+}
+
 #launcher #archive {
   width: min(100%, 18rem);
 }
