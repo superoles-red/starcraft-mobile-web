@@ -1,5 +1,6 @@
+import { openShareBuild } from './share-build.mjs';
 import { createGameMenu } from './game-menu.js';
-import { getLibrary, importLibrary } from './local-library.js';
+import { exportGameZip, getLibrary, importLibrary } from './local-library.js';
 import { bonusKey, bonusOpen } from './bonus-campaigns.js';
 import { applyGameUpdate, createGameFiles, missionPattern, recoverImportedProgress, saveDetails, saveIdentity } from './game-files.js';
 
@@ -83,10 +84,18 @@ workers?.addEventListener('controllerchange', () => {
 
 workers?.addEventListener('message', event => {
   if (event.data?.type === 'can-apply-update' && event.source?.scriptURL === new URL('./local-files.js', location.href).href) {
-    const ready = !preparingGame && (menuFiles?.canUpdate() ?? true);
+    const ready = !preparingGame && !document.querySelector('.share-build[open]') && (menuFiles?.canUpdate() ?? true);
     event.ports[0]?.postMessage({automatic: true, ready});
   }
 });
+
+function shareBuild(language) {
+  openShareBuild({
+    game: 'StarCraft Mobile', url: 'https://superoles-red.github.io/starcraft-mobile-web/',
+    language, exportZip: exportGameZip,
+  });
+}
+document.getElementById('share-uninstalled').onclick = () => shareBuild('ru');
 
 function shell(message, allowImport = false) {
   launcher.hidden = false;
@@ -94,6 +103,7 @@ function shell(message, allowImport = false) {
   fileInput.hidden = !allowImport;
   fileInput.disabled = !allowImport;
   archiveHint.hidden = !allowImport;
+  document.getElementById('share-uninstalled').hidden = !allowImport;
   reopen.hidden = !allowImport || !library;
 }
 
@@ -404,7 +414,8 @@ async function launch(mission = '') {
       }
       if (type === 'game-files') {
         atMenu = true;
-        menuFiles?.action(name);
+        if (name === 'share-build') shareBuild(russian ? 'ru' : 'en');
+        else menuFiles?.action(name);
       }
       if (type === 'exit') reload();
       if (type === 'library') reload({ openFiles: true });

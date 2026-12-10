@@ -11,6 +11,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="./ui/starcraft-192.png">
   <link rel="stylesheet" href="./ui/launcher.css">
+  <link rel="stylesheet" href="./share-build.css">
   <title>StarCraft · Brood War</title>
 </head>
 <body>
@@ -21,6 +22,7 @@
     <input id="archive" aria-label="Архив игры" type="file" accept=".zip,application/zip" hidden>
     <p id="launcher-status" role="status"></p>
     <progress id="import-progress" hidden max="1" aria-label="Импорт архива"></progress>
+    <button id="share-uninstalled" type="button" hidden>Поделиться сборкой</button>
     <button id="reopen" type="button" hidden>Открыть игру</button>
   </main>
   <canvas id="canvas" tabindex="-1" draggable="false" hidden aria-label="StarCraft"></canvas>

@@ -520,3 +520,5 @@ body:has(#canvas:not([hidden])) {
   gap: 8px;
   margin-top: 16px;
 }
+
+.share-build { --share-build-background: #12171b; --share-build-accent: #a9de91; }

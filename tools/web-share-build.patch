@@ -1,0 +1,57 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index f798ad8..fc5f8c2 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -4105,7 +4105,8 @@ static void glue_frame(KpFlow *f)
+ 			[KP_UI_LAUNCHER_FILE_REPLACE] = "replace-zip",
+ 			[KP_UI_LAUNCHER_FILE_SOURCE] = "source-code",
+ 			[KP_UI_LAUNCHER_FILE_CONFIRM_IMPORT] = "confirm-import",
+-			[KP_UI_LAUNCHER_FILE_CANCEL_IMPORT] = "cancel-import"
++			[KP_UI_LAUNCHER_FILE_CANCEL_IMPORT] = "cancel-import",
++			[KP_UI_LAUNCHER_FILE_SHARE_BUILD] = "share-build"
+ 		};
+ 		unsigned action = f->ui->launcher_file;
+ 		f->ui->launcher_file = 0;
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index d8e3814..e979d92 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -933,7 +933,7 @@ enum {
+ enum {
+ 	KP_UI_LAUNCHER_FILE_EXPORT = 1, KP_UI_LAUNCHER_FILE_IMPORT, KP_UI_LAUNCHER_FILE_UPDATE,
+ 	KP_UI_LAUNCHER_FILE_REPLACE, KP_UI_LAUNCHER_FILE_SOURCE, KP_UI_LAUNCHER_FILE_CONFIRM_IMPORT,
+-	KP_UI_LAUNCHER_FILE_CANCEL_IMPORT
++	KP_UI_LAUNCHER_FILE_CANCEL_IMPORT, KP_UI_LAUNCHER_FILE_SHARE_BUILD
+ };
+ enum {
+ 	KP_UI_LAUNCHER_MOVIE_STARCRAFT, KP_UI_LAUNCHER_MOVIE_BROOD_WAR, KP_UI_LAUNCHER_MOVIE_LOGO,
+diff --git a/native/kp_core/src/ui/kp_ui_menus.c b/native/kp_core/src/ui/kp_ui_menus.c
+index c1434a6..8c7f26a 100644
+--- a/native/kp_core/src/ui/kp_ui_menus.c
++++ b/native/kp_core/src/ui/kp_ui_menus.c
+@@ -873,7 +873,7 @@ static void launcher_panel(KpUi *ui, int32_t dialog, int panel)
+ 	static const char *const LABELS[][6] = {
+ 		[KP_UI_LAUNCHER_HOME] = { "Continue", "Campaign", "Random Map", "Options" },
+ 		[KP_UI_LAUNCHER_CAMPAIGN] = { NULL, "StarCraft", "Brood War", "Bonus Campaigns", "Back" },
+-		[KP_UI_LAUNCHER_OPTIONS] = { NULL, "Sound", "Language", "History", "Game Files", "Back" },
++		[KP_UI_LAUNCHER_OPTIONS] = { "Share Build", "Sound", "Language", "History", "Game Files", "Back" },
+ 		[KP_UI_LAUNCHER_HISTORY] = { NULL, "View StarCraft Intro", "View Brood War Intro",
+ 			"Blizzard Logo", "Show Credits", "Back" },
+ 		[KP_UI_LAUNCHER_FILES] = { "Export Save", "Import Save", "Update Game",
+@@ -883,7 +883,7 @@ static void launcher_panel(KpUi *ui, int32_t dialog, int panel)
+ 	static const char *const RUSSIAN[][6] = {
+ 		[KP_UI_LAUNCHER_HOME] = { "Продолжить", "Кампания", "Случайная карта", "Опции" },
+ 		[KP_UI_LAUNCHER_CAMPAIGN] = { NULL, "StarCraft", "Brood War", "Дополнительные кампании", "Назад" },
+-		[KP_UI_LAUNCHER_OPTIONS] = { NULL, "Звук", "Язык", "История", "Файлы игры", "Назад" },
++		[KP_UI_LAUNCHER_OPTIONS] = { "Поделиться сборкой", "Звук", "Язык", "История", "Файлы игры", "Назад" },
+ 		[KP_UI_LAUNCHER_HISTORY] = { NULL, "Вступление StarCraft", "Вступление Brood War",
+ 			"Заставка Blizzard", "Титры", "Назад" },
+ 		[KP_UI_LAUNCHER_FILES] = { "Экспорт сохранения", "Импорт сохранения", "Обновить игру",
+@@ -954,6 +954,7 @@ static int launcher_button(KpUi *ui, int32_t dialog, int result)
+ 		}
+ 		break;
+ 	case KP_UI_LAUNCHER_OPTIONS:
++		if (result == 2) ui->launcher_file = KP_UI_LAUNCHER_FILE_SHARE_BUILD;
+ 		if (result == 3) kp_ui_options_dialog(ui, KP_UI_OPTIONS_SOUND);
+ 		if (result == 4) target = KP_UI_LAUNCHER_LANGUAGE;
+ 		if (result == 5) target = KP_UI_LAUNCHER_HISTORY;

@@ -1,3 +1,4 @@
+import { writeGameZip } from './game-zip.mjs';
 import { bonusFolder } from './bonus-campaigns.js';
 
 // Read a user-selected ZIP in the page. No request is made with the file or its contents.
@@ -7,6 +8,7 @@ const catalogKey = new URL('_offline/library-v1', scope).href;
 const partsRoot = new URL('_offline/sha256/', scope).href;
 const partSize = 1024 * 1024;
 const maxBytes = 1024 * 1024 * 1024;
+// Game build 1.0 has no version field in its ZIP. Maps and additional MPQs are optional.
 const archiveName = /^(?:koprulu-[a-z0-9-]+\.mpq|starcraft-ui(?:\.kpd|-eurostile(?:-extended)?\.ttf))$/;
 const required = ['koprulu-core.mpq', 'koprulu-music.mpq', 'koprulu-terran-tutorial.mpq', 'koprulu-expzerg-bonus.mpq'];
 // The original campaigns contain skipped numbers and alternate branches.
@@ -58,7 +60,7 @@ function filename(view, offset, length) {
 }
 
 async function directory(file) {
-  check(file.size >= 22 && file.size <= maxBytes, 'Выберите обычный ZIP размером до 1 ГБ.');
+  check(file.size >= 22 && file.size <= maxBytes + 4 * partSize + 65557, 'Выберите обычный ZIP с игровыми данными до 1 ГБ.');
   const tailSize = Math.min(file.size, 22 + 65535);
   const end = await read(file, file.size - tailSize, tailSize);
   let pos = tailSize - 22;
@@ -205,6 +207,7 @@ export async function importLibrary(file, onProgress = () => {}) {
     });
     if (entry.map) {
       record.path = 'generated/maps/' + library.maps.length + entry.name.slice(-4).toLowerCase();
+      record.zipPath = entry.path;
       const folder = bonusFolder(entry.path);
       if (folder) record.bonus = folder;
       library.maps.push(record);
@@ -230,4 +233,46 @@ export async function importLibrary(file, onProgress = () => {}) {
     worker.postMessage({type: 'library-changed'}, [channel.port2]);
   });
   return library;
+}
+
+function mapZipPaths(maps) {
+  // Older caches omitted the original path for uniquely named maps.
+  // Keep known paths and bonus campaign folders before filling in the rest.
+  const savedPath = file => file.zipPath || (file.name.includes('/') ? file.name : null);
+  const reserved = new Set(maps.map(savedPath).filter(Boolean).map(name => name.toLowerCase()));
+  return maps.map(file => {
+    const saved = savedPath(file);
+    if (saved) return saved;
+    const path = file.bonus ? 'maps/bonus/' + file.bonus + '/' + file.name : 'maps/' + file.name;
+    let unique = path;
+    for (let index = 1; reserved.has(unique.toLowerCase()); index++) unique = 'group-' + index + '/' + path;
+    reserved.add(unique.toLowerCase());
+    return unique;
+  });
+}
+
+export async function exportGameZip(options) {
+  const library = await getLibrary();
+  if (!library) return null;
+  const cache = await caches.open(prefix + 'parts');
+  function entry(file, path) {
+    return {
+      path, size: file.size,
+      async *parts() {
+        for (const part of file.parts) {
+          const response = await cache.match(partsRoot + part.hash);
+          if (!response) throw new Error('Missing local file segment');
+          const blob = await response.blob();
+          if (blob.size !== part.size) throw new Error('Incomplete local file segment');
+          yield blob;
+        }
+      },
+    };
+  }
+  const paths = mapZipPaths(library.maps);
+  const entries = [
+    ...library.archives.map(file => entry(file, file.name)),
+    ...library.maps.map((file, index) => entry(file, paths[index])),
+  ];
+  return writeGameZip('StarCraft Mobile - 1.0.zip', entries, {...options, useDisk: true});
 }
