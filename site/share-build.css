@@ -23,6 +23,7 @@
 }
 .share-build section { margin-block: .8rem; padding-block-start: .8rem; border-block-start: 1px solid #ffffff35; }
 .share-build h3 { margin-block-end: .3rem; font-size: 1.05rem; }
+.share-build h3, .share-build strong { color: var(--share-build-accent, #d2ab66); }
 .share-build-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .65rem .4rem; }
 .share-build button, .share-build input {
   min-block-size: 44px;

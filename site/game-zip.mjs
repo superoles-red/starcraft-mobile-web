@@ -32,27 +32,70 @@ function header({ name, flags, size, crc, offset }, central = false) {
   return bytes;
 }
 
-async function temporaryArchive() {
-  let directory, key;
-  try {
-    const root = await navigator.storage?.getDirectory?.();
-    if (!root) return null;
-    directory = await root.getDirectoryHandle('game-zip-exports', { create: true });
-    const expires = Date.now() - 24 * 60 * 60 * 1000;
-    for await (const [name, entry] of directory.entries()) {
-      if (entry.kind === 'file' && /^export-[0-9a-f-]+\.zip$/.test(name) &&
-          (await entry.getFile()).lastModified < expires) {
-        await directory.removeEntry(name).catch(() => {});
-      }
+const exportLock = 'game-zip-exports';
+const pendingName = 'pending.zip';
+
+async function exportDirectory(create = false) {
+  const root = await navigator.storage?.getDirectory?.();
+  return root?.getDirectoryHandle(exportLock, { create });
+}
+
+async function clearExportDirectory(directory) {
+  await directory.removeEntry(pendingName).catch(() => {});
+  // Older releases kept unclaimed temporary files for one day.
+  const expires = Date.now() - 24 * 60 * 60 * 1000;
+  for await (const [name, entry] of directory.entries()) {
+    if (entry.kind === 'file' && /^export-[0-9a-f-]+\.zip$/.test(name) &&
+        (await entry.getFile()).lastModified < expires) {
+      await directory.removeEntry(name).catch(() => {});
     }
-    key = 'export-' + crypto.randomUUID() + '.zip';
-    const handle = await directory.getFileHandle(key, { create: true });
-    const out = await handle.createWritable();
-    return { handle, out, remove: () => directory.removeEntry(key).catch(() => {}) };
-  } catch {
-    if (key) await directory.removeEntry(key).catch(() => {});
-    return null;
   }
+}
+
+export async function cleanGameZipExports() {
+  await navigator.locks?.request(exportLock, { ifAvailable: true }, async lock => {
+    if (!lock) return;
+    const directory = await exportDirectory();
+    if (directory) await clearExportDirectory(directory);
+  }).catch(() => {});
+}
+
+async function temporaryArchive() {
+  if (!navigator.locks) return null;
+  return new Promise(resolve => {
+    // Hold the lock through native sharing so another tab cannot delete the
+    // file. A terminated document releases its lock automatically.
+    const lease = navigator.locks.request(exportLock, { ifAvailable: true }, async lock => {
+      if (!lock) {
+        resolve(null);
+        return;
+      }
+      const directory = await exportDirectory(true);
+      if (!directory) {
+        resolve(null);
+        return;
+      }
+      await clearExportDirectory(directory);
+      try {
+        const handle = await directory.getFileHandle(pendingName, { create: true });
+        const out = await handle.createWritable();
+        await new Promise(release => {
+          resolve({
+            handle, out,
+            remove: async () => {
+              await directory.removeEntry(pendingName).catch(() => {});
+              release();
+              await lease;
+            },
+          });
+        });
+      } catch {
+        await directory.removeEntry(pendingName).catch(() => {});
+        resolve(null);
+      }
+    });
+    lease.catch(() => resolve(null));
+  });
 }
 
 export async function writeGameZip(filename, entries, { signal, onProgress, useDisk = false } = {}) {
@@ -121,8 +164,7 @@ export async function writeGameZip(filename, entries, { signal, onProgress, useD
     onProgress?.(total, total);
     const file = new File(temporary ? [await temporary.handle.getFile()] : chunks, filename,
       { type: 'application/zip' });
-    // Keep the disk copy while the OS is consuming a download/share. An
-    // unopened export can be discarded immediately when the dialog closes.
+    // Keep the disk copy only while the share dialog or the OS needs it.
     if (temporary) Object.defineProperty(file, 'discardTemporaryCopy', { value: temporary.remove });
     return file;
   } catch (error) {

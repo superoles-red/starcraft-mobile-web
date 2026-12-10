@@ -1,26 +1,30 @@
+import { cleanGameZipExports } from './game-zip.mjs';
+
+void cleanGameZipExports();
+
 const copy = {
   en: {
     title: 'Share build', link: 'Send the game link', copy: 'Copy link', send: 'Share link',
-    zip: 'Send the ZIP', share: 'Share ZIP', save: 'Save ZIP', close: 'Back',
-    intro: 'On iPhone, add the game to the Home Screen. On Android, install it from your browser. Open the game and choose the ZIP you received.',
-    rights: 'The link opens the shell. The ZIP contains the game data needed to play. Share it only if you have permission.',
-    preparing: 'Preparing the ZIP…', missing: 'Add the game ZIP first.',
+    zip: 'Send the build ZIP', prepare: 'Prepare ZIP', share: 'Share ZIP', close: 'Back',
+    install: ['On iPhone, ', 'add the game to the Home Screen', '. On Android, ', 'install it from your browser', '.'],
+    importZip: ['The link installs the shell. Open it and add ', 'the ZIP you received', ' with the game data.'],
+    preparing: 'Preparing ZIP…', missing: 'Add the game ZIP first.',
     failed: 'Could not prepare the ZIP. Check available space and try again.',
     copied: 'Link copied.', manual: 'Copy the link from this field.',
-    fallback: 'Save the ZIP and share it from your files.',
-    saveFailed: 'Could not save the ZIP.',
+    unavailable: 'This browser cannot share ZIP files.',
+    shareFailed: 'Could not share the ZIP. Try again.',
   },
   ru: {
     title: 'Поделиться сборкой', link: 'Отправьте ссылку на игру', copy: 'Скопировать ссылку',
-    send: 'Отправить ссылку', zip: 'Передайте ZIP сборки', share: 'Поделиться ZIP',
-    save: 'Сохранить ZIP', close: 'Назад',
-    intro: 'На iPhone добавьте игру на экран «Домой», на Android установите её из браузера. Откройте игру и выберите полученный ZIP.',
-    rights: 'По ссылке доступна оболочка. ZIP содержит игровые данные, нужные для запуска. Передавайте его, если у вас есть на это право.',
+    send: 'Отправить ссылку', zip: 'Передайте ZIP сборки', prepare: 'Подготовить ZIP',
+    share: 'Поделиться ZIP', close: 'Назад',
+    install: ['На iPhone ', 'добавьте игру на экран «Домой»', '. На Android ', 'установите игру из браузера', '.'],
+    importZip: ['По ссылке устанавливается оболочка. Откройте её и добавьте ', 'полученный ZIP', ' с игровыми данными.'],
     preparing: 'Готовим ZIP…', missing: 'Сначала добавьте игровой ZIP.',
     failed: 'Не удалось подготовить ZIP. Проверьте свободное место и попробуйте снова.',
     copied: 'Ссылка скопирована.', manual: 'Скопируйте ссылку из этого поля.',
-    fallback: 'Сохраните ZIP и отправьте его из приложения «Файлы».',
-    saveFailed: 'Не удалось сохранить ZIP.',
+    unavailable: 'Этот браузер не поддерживает отправку ZIP.',
+    shareFailed: 'Не удалось поделиться ZIP. Попробуйте ещё раз.',
   },
 };
 
@@ -29,7 +33,7 @@ export function openShareBuild({ game, url, language, exportZip }) {
   const text = copy[language] || copy.en;
   const previousFocus = document.activeElement;
   const controller = new AbortController();
-  let archive, handedOff = false;
+  let archive, busy = false;
   const dialog = document.createElement('dialog');
   dialog.className = 'share-build';
   dialog.setAttribute('aria-labelledby', 'share-build-title');
@@ -41,6 +45,13 @@ export function openShareBuild({ game, url, language, exportZip }) {
     if (className) element.className = className;
     parent.append(element);
     return element;
+  }
+  function instructions(parent, parts) {
+    const paragraph = add(parent, 'p');
+    parts.forEach((part, index) => {
+      if (index % 2) add(paragraph, 'strong', part);
+      else paragraph.append(part);
+    });
   }
   function button(parent, label, action) {
     const element = add(parent, 'button', label);
@@ -57,7 +68,7 @@ export function openShareBuild({ game, url, language, exportZip }) {
   add(dialog, 'h2', text.title).id = 'share-build-title';
   const linkSection = add(dialog, 'section');
   add(linkSection, 'h3', text.link);
-  add(linkSection, 'p', text.intro);
+  instructions(linkSection, text.install);
   const linkActions = add(linkSection, 'div', '', 'share-build-actions');
   const linkFeedback = status(linkSection);
   const input = add(linkSection, 'input');
@@ -80,75 +91,92 @@ export function openShareBuild({ game, url, language, exportZip }) {
     } catch { showLink(); }
   });
   const sendLink = button(linkActions, text.send, async () => {
-    try { await navigator.share({ title: game, text: text.intro, url }); }
+    try { await navigator.share({ title: game, text: text.install.join('') + ' ' + text.importZip.join(''), url }); }
     catch (error) { if (error.name !== 'AbortError') showLink(); }
   });
   sendLink.hidden = !navigator.share;
 
   const zipSection = add(dialog, 'section');
   add(zipSection, 'h3', text.zip);
-  add(zipSection, 'p', text.rights);
+  instructions(zipSection, text.importZip);
   const zipActions = add(zipSection, 'div', '', 'share-build-actions');
-  const zipFeedback = status(zipSection, text.preparing);
-  const shareZip = button(zipActions, text.share, async () => {
-    const data = { files: [archive] };
+  const zipFeedback = status(zipSection);
+  const zipButton = button(zipActions, text.prepare, async () => {
+    if (busy || controller.signal.aborted) return;
+    busy = zipButton.disabled = true;
     try {
-      if (!navigator.share || !navigator.canShare?.(data)) {
-        zipFeedback.textContent = text.fallback;
-        return;
+      if (archive) {
+        await shareArchive();
+      } else {
+        await prepareArchive();
       }
-      handedOff = true;
-      await navigator.share(data);
-    } catch (error) {
-      if (error.name !== 'AbortError') zipFeedback.textContent = text.fallback;
+    } finally {
+      busy = zipButton.disabled = false;
+      zipButton.textContent = archive ? text.share : text.prepare;
     }
   });
-  shareZip.hidden = !navigator.share;
-  const saveZip = button(zipActions, text.save, () => {
+  if (!navigator.share) {
+    zipButton.disabled = true;
+    zipFeedback.textContent = text.unavailable;
+  }
+
+  async function prepareArchive() {
+    zipFeedback.textContent = text.preparing;
     try {
-      const href = URL.createObjectURL(archive);
-      const link = add(dialog, 'a');
-      link.href = href;
-      link.download = archive.name;
-      handedOff = true;
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(href), 120_000);
-    } catch { zipFeedback.textContent = text.saveFailed; }
-  });
-  shareZip.disabled = saveZip.disabled = true;
+      const file = await exportZip({
+        signal: controller.signal,
+        onProgress(loaded, total) {
+          if (!controller.signal.aborted && total > 0) {
+            zipFeedback.textContent = text.preparing + ' ' + Math.floor(loaded / total * 100) + '%';
+          }
+        },
+      });
+      if (controller.signal.aborted) {
+        await file?.discardTemporaryCopy?.();
+        return;
+      }
+      archive = file;
+      zipFeedback.textContent = file ? file.name : text.missing;
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        console.warn('Game ZIP export:', error);
+        zipFeedback.textContent = text.failed;
+      }
+    }
+  }
+
+  async function shareArchive() {
+    try {
+      const data = { files: [archive] };
+      if (navigator.canShare && !navigator.canShare(data)) {
+        zipFeedback.textContent = text.unavailable;
+      } else {
+        zipFeedback.textContent = '';
+        await navigator.share(data);
+      }
+    } catch (error) {
+      if (error.name === 'NotAllowedError') zipFeedback.textContent = text.unavailable;
+      else if (error.name !== 'AbortError') zipFeedback.textContent = text.shareFailed;
+    } finally {
+      await discardArchive();
+    }
+  }
+
+  async function discardArchive() {
+    const file = archive;
+    archive = undefined;
+    await file?.discardTemporaryCopy?.();
+  }
+
   const close = button(dialog, text.close, () => dialog.close());
   close.className = 'share-build-back';
   close.autofocus = true;
   dialog.addEventListener('close', () => {
     controller.abort();
-    if (!handedOff) void archive?.discardTemporaryCopy?.();
-    archive = undefined;
+    if (!busy) void discardArchive();
     dialog.remove();
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
   }, { once: true });
   document.body.append(dialog);
   dialog.showModal();
-
-  Promise.resolve().then(() => exportZip({
-    signal: controller.signal,
-    onProgress(loaded, total) {
-      if (!controller.signal.aborted && total > 0) {
-        zipFeedback.textContent = text.preparing + ' ' + Math.floor(loaded / total * 100) + '%';
-      }
-    },
-  })).then(file => {
-    if (controller.signal.aborted) {
-      void file?.discardTemporaryCopy?.();
-      return;
-    }
-    archive = file;
-    zipFeedback.textContent = file ? file.name : text.missing;
-    shareZip.disabled = saveZip.disabled = !file;
-  }).catch(error => {
-    if (!controller.signal.aborted) {
-      console.warn('Game ZIP export:', error);
-      zipFeedback.textContent = text.failed;
-    }
-  });
 }

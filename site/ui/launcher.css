@@ -522,3 +522,4 @@ body:has(#canvas:not([hidden])) {
 }
 
 .share-build { --share-build-background: #12171b; --share-build-accent: #a9de91; }
+.game-menu-label[data-share-build] { color: #bfeaa9; text-shadow: 0 1px 2px #000, 0 0 8px #527c3c; }

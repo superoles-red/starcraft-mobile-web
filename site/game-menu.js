@@ -238,7 +238,10 @@ export function createGameMenu(canvas) {
         node = element('div', 'game-menu-label');
         labels.append(node);
       }
-      if (node.textContent !== text) node.textContent = text;
+      if (node.textContent !== text) {
+        node.textContent = text;
+        node.toggleAttribute('data-share-build', text === 'Share Build' || text === 'Поделиться сборкой');
+      }
       if (node.dataset.kind !== kind) node.dataset.kind = kind;
       node.toggleAttribute('data-button', buttonLabel);
       node.toggleAttribute('data-stacked', stacked);
