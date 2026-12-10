@@ -5,7 +5,8 @@ void cleanGameZipExports();
 const copy = {
   en: {
     title: 'Share build', link: 'Send the game link', send: 'Share link',
-    zip: 'Send the build ZIP', prepare: 'Prepare ZIP', share: 'Share ZIP', close: 'Back',
+    zip: 'Send the build ZIP', prepare: 'Prepare ZIP', share: 'Share ZIP',
+    save: 'Save ZIP to Downloads', close: 'Back',
     install: ['On iPhone, ', 'add the game to the Home Screen', '. On Android, ', 'install it from your browser', '.'],
     importZip: ['The link installs the shell. Open it and add ', 'the ZIP you received', ' with the game data.'],
     preparing: 'Preparing ZIP…', missing: 'Add the game ZIP first.',
@@ -13,11 +14,13 @@ const copy = {
     manual: 'Copy the link from this field.',
     unavailable: 'This browser cannot share ZIP files.',
     shareFailed: 'Could not share the ZIP. Try again.',
+    saving: 'Once the download finishes, share the ZIP from Downloads.',
+    saveFailed: 'Could not start the download. Try again.',
   },
   ru: {
     title: 'Поделиться сборкой', link: 'Отправьте ссылку на игру',
     send: 'Отправить ссылку', zip: 'Передайте ZIP сборки', prepare: 'Подготовить ZIP',
-    share: 'Поделиться ZIP', close: 'Назад',
+    share: 'Поделиться ZIP', save: 'Сохранить ZIP в загрузки', close: 'Назад',
     install: ['На iPhone ', 'добавьте игру на экран «Домой»', '. На Android ', 'установите игру из браузера', '.'],
     importZip: ['По ссылке устанавливается оболочка. Откройте её и добавьте ', 'полученный ZIP', ' с игровыми данными.'],
     preparing: 'Готовим ZIP…', missing: 'Сначала добавьте игровой ZIP.',
@@ -25,12 +28,15 @@ const copy = {
     manual: 'Скопируйте ссылку из этого поля.',
     unavailable: 'Этот браузер не поддерживает отправку ZIP.',
     shareFailed: 'Не удалось поделиться ZIP. Попробуйте ещё раз.',
+    saving: 'Когда загрузка завершится, отправьте ZIP из папки «Загрузки».',
+    saveFailed: 'Не удалось начать загрузку. Попробуйте ещё раз.',
   },
 };
 
 export function openShareBuild({ game, url, language, exportZip }) {
   if (document.querySelector('.share-build[open]')) return;
   const text = copy[language] || copy.en;
+  const saveToDownloads = navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent);
   const previousFocus = document.activeElement;
   const controller = new AbortController();
   let archive, busy = false;
@@ -98,17 +104,15 @@ export function openShareBuild({ game, url, language, exportZip }) {
     if (busy || controller.signal.aborted) return;
     busy = zipButton.disabled = true;
     try {
-      if (archive) {
-        await shareArchive();
-      } else {
-        await prepareArchive();
-      }
+      if (!archive) await prepareArchive();
+      else if (saveToDownloads) saveArchive();
+      else await shareArchive();
     } finally {
       busy = zipButton.disabled = false;
-      zipButton.textContent = archive ? text.share : text.prepare;
+      zipButton.textContent = archive ? (saveToDownloads ? text.save : text.share) : text.prepare;
     }
   });
-  if (!navigator.share) {
+  if (!saveToDownloads && !navigator.share) {
     zipButton.disabled = true;
     zipFeedback.textContent = text.unavailable;
   }
@@ -117,6 +121,9 @@ export function openShareBuild({ game, url, language, exportZip }) {
     zipFeedback.textContent = text.preparing;
     try {
       const file = await exportZip({
+        // Download owns a browser Blob after the dialog closes. There is no
+        // notification that would tell us when an OPFS file can be removed.
+        ...(saveToDownloads ? {useDisk: false} : {}),
         signal: controller.signal,
         onProgress(loaded, total) {
           if (!controller.signal.aborted && total > 0) {
@@ -135,6 +142,24 @@ export function openShareBuild({ game, url, language, exportZip }) {
         console.warn('Game ZIP export:', error);
         zipFeedback.textContent = text.failed;
       }
+    }
+  }
+
+  function saveArchive() {
+    const link = add(dialog, 'a');
+    link.hidden = true;
+    try {
+      const url = URL.createObjectURL(archive);
+      link.href = url;
+      link.download = archive.name;
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      link.click();
+      archive = undefined;
+      zipFeedback.textContent = text.saving;
+    } catch {
+      zipFeedback.textContent = text.saveFailed;
+    } finally {
+      link.remove();
     }
   }
 

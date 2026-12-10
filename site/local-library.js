@@ -274,5 +274,5 @@ export async function exportGameZip(options) {
     ...library.archives.map(file => entry(file, file.name)),
     ...library.maps.map((file, index) => entry(file, paths[index])),
   ];
-  return writeGameZip('StarCraft Mobile - 1.0.zip', entries, {...options, useDisk: true});
+  return writeGameZip('StarCraft Mobile - 1.0.zip', entries, {useDisk: true, ...options});
 }
