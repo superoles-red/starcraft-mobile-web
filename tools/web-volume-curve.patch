@@ -1,0 +1,92 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index 966ca67..f798ad8 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -4910,6 +4910,7 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
+ 	kp_flow_video_to_ui(f, f->ui);
+ #ifdef __EMSCRIPTEN__
+ 	f->launcher = launcher_option(NULL);
++	f->ui->single_slot = (uint8_t)(f->launcher != 0);
+ #endif
+ 	/* the check boxes: the profile's or the originals', --subtitles over them */
+ 	f->options_seen = (keeps_originals(f) ? f->ui->options : f->profile->options) & KP_UI_OPTIONS_KEPT;
+@@ -4928,7 +4929,6 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
+ 	kp_glue_saves(f->ui, f->profile);
+ #ifdef __EMSCRIPTEN__
+ 	if (f->launcher) {
+-		f->ui->single_slot = 1;
+ 		f->ui->launcher_touch = (uint8_t)launcher_touch();
+ 		kp_glue_init(&f->glue, f->ui, f->profile, now_ms(f));
+ 		f->glue_on = 1;
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index 07a6722..d8e3814 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -1871,6 +1871,7 @@ int kp_ui_play_sound(KpUi *ui, uint32_t id);
+ void kp_ui_play_click(KpUi *ui);
+ int kp_ui_play_sound_at_volume(KpUi *ui, uint32_t id, int32_t percent, int32_t pan, int64_t unit);
+ int32_t kp_ui_attenuation(const KpUi *ui, int32_t percent);
++int32_t kp_ui_slider_attenuation(uint32_t value);
+ void kp_ui_preload(KpUi *ui, const uint16_t *list, int count);
+ void kp_ui_stop_sounds(KpUi *ui);
+ /* A trigger's WAV (its map string) streamed, and the streams stopped. */
+diff --git a/native/kp_core/src/ui/kp_ui_music.c b/native/kp_core/src/ui/kp_ui_music.c
+index 942db6d..b8c7fc2 100644
+--- a/native/kp_core/src/ui/kp_ui_music.c
++++ b/native/kp_core/src/ui/kp_ui_music.c
+@@ -80,6 +80,9 @@ static int32_t option_volume(const KpUi *ui)
+ {
+ 	uint32_t v = ui->sound.music;
+ 	if (v == 0) return SILENT;
++	if (ui->single_slot) {
++		return kp_ui_attenuation_at(ui, KP_UI_VOLUME_MAX - 1) + kp_ui_slider_attenuation(v) - ui->sound.master;
++	}
+ 	return kp_ui_attenuation_at(ui, (int32_t)v - 1) - ui->sound.master;
+ }
+ 
+diff --git a/native/kp_core/src/ui/kp_ui_options.c b/native/kp_core/src/ui/kp_ui_options.c
+index ffd0dab..65aadfb 100644
+--- a/native/kp_core/src/ui/kp_ui_options.c
++++ b/native/kp_core/src/ui/kp_ui_options.c
+@@ -99,7 +99,7 @@ void kp_ui_apply_volumes(KpUi *ui)
+ 	KpUiMusic *m = &ui->music;
+ 	if (!s->device) return;
+ 	if (s->music != 0) {
+-		kp_ui_music_volume(ui, kp_ui_attenuation_at(ui, (int32_t)s->music - 1) - s->master);
++		kp_ui_music_volume(ui, kp_ui_music_level(ui));
+ 		if (!m->resumed) {
+ 			m->resumed = 1;
+ 			kp_ui_music_play(ui, m->track);
+diff --git a/native/kp_core/src/ui/kp_ui_sound.c b/native/kp_core/src/ui/kp_ui_sound.c
+index 5101315..e43d25e 100644
+--- a/native/kp_core/src/ui/kp_ui_sound.c
++++ b/native/kp_core/src/ui/kp_ui_sound.c
+@@ -8,6 +8,7 @@
+  * thread runs at once (another core): a queued sound starts in the same call. */
+ #include "kp_ui.h"
+ 
++#include <math.h>
+ #include <string.h>
+ 
+ #include "kp_game.h"
+@@ -368,8 +369,20 @@ int32_t kp_ui_attenuation_at(const KpUi *ui, int32_t k)
+ 	return (int32_t)kp_le_u32(ui->attenuation + 4 * (size_t)k);
+ }
+ 
++int32_t kp_ui_slider_attenuation(uint32_t value)
++{
++	/* Square the slider fraction for finer control of quiet sounds, in hundredths of a decibel. */
++	if (value == 0) return -10000;
++	if (value >= KP_UI_VOLUME_MAX) return 0;
++	return (int32_t)lround(4000.0 * log10((double)value / KP_UI_VOLUME_MAX));
++}
++
+ int32_t kp_ui_attenuation(const KpUi *ui, int32_t percent)
+ {
++	if (ui->single_slot) {
++		/* Keep the effect's own volume (e.g. distance from the camera) independent of the slider. */
++		return kp_ui_attenuation_at(ui, percent) + kp_ui_slider_attenuation(ui->sound.effects);
++	}
+ 	/* 0x4efc00[(effects x percent) / 100] */
+ 	return kp_ui_attenuation_at(ui, (int32_t)ui->sound.effects * percent / PERCENT);
+ }
