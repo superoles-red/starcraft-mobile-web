@@ -282,6 +282,13 @@ window.addEventListener('pagehide', endContacts);
 document.addEventListener('visibilitychange', () => { if (document.hidden) endContacts(); });
 
 async function launch(mission = '') {
+  // Let iOS mix game audio with other apps and follow the Ring/Silent switch.
+  try {
+    const session = navigator.audioSession;
+    if (session) session.type = 'ambient';
+  } catch {
+    // Browsers without a writable Audio Session still use their default audio policy.
+  }
   preparingGame = true;
   shell('Запуск игры…');
   const probe = document.createElement('canvas').getContext('webgl2');
