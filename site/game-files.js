@@ -95,9 +95,10 @@ export function saveDetails(fs, progress) {
   const title = mission ? campaign + ' / ' + mission[1][0].toUpperCase() + mission[1].slice(1) :
     folder ? bonusFolderTitle(folder, false) + ' / ' + bonusTitle(file) : save.mapName;
   const timestamp = save.savedAt ?? (fs?.analyzePath(savePath).exists ? fs.stat(savePath).mtime.getTime() : null);
-  const saveTime = validTimestamp(timestamp) ? new Intl.DateTimeFormat('en-GB', {
-    dateStyle: 'medium', timeStyle: 'short',
-  }).format(new Date(timestamp)).replace(',', '') : '';
+  // One timestamp is shared across in-game language switches. Keep it numeric.
+  const saveTime = validTimestamp(timestamp) ? new Intl.DateTimeFormat('ru-RU', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  }).format(timestamp) : '';
   return {
     saveTitle: (title || 'Saved Game').normalize('NFKD').replace(/[^ -~]/g, '').slice(0, 65),
     saveTitleRussian: folder ? bonusFolderTitle(folder, true) + '\n' + bonusTitle(file, true) :

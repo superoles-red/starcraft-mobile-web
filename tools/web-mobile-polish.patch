@@ -1,0 +1,505 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index fc5f8c2..5e6fe6b 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -1687,6 +1687,61 @@ static void load_save_entry(const KpFlow *f, KpUiMapEntry *e, const char *path)
+ 	e->status = 0;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++EM_JS(int, needs_map_thumbnail, (const char *file), {
++	const maps = Module.kpLauncher?.menuUI?.randomMap;
++	return maps?.needsPreview?.(UTF8ToString(file)) ? 1 : 0;
++})
++EM_JS(void, send_map_thumbnail, (const char *file, int w, int h, const uint8_t *rgba), {
++	Module.kpLauncher.menuUI.randomMap.preview(UTF8ToString(file), w, h, HEAPU8.subarray(rgba, rgba + w * h * 4));
++})
++
++/* The lobby reader supplies terrain and neutral resources without starting a game.
++ * Only the selected map reaches this point, after the menu's preview delay. */
++static void map_thumbnail(KpFlow *f, const char *file, const char *path)
++{
++	KpMapPreview preview = {0};
++	KpUiPreview p;
++	KpError err;
++	const KpTemplate *melee = NULL;
++	if (!needs_map_thumbnail(file)) return;
++	for (int i = 0; i < f->data->templates.count; i++) {
++		const KpTemplate *t = &f->data->templates.list[i];
++		if (t->record[KP_TEMPLATE_VICTORY] == KP_VICTORY_MELEE) {
++			melee = t;
++			break;
++		}
++	}
++	if (!melee || kp_map_preview_load(&preview, &f->data->files, &f->data->dat, path, melee->record,
++		f->ui->menus.expansion, &p, &err) != 0) return;
++	int scale = p.map_w <= 96 && p.map_h <= 96 ? 2 : 1;
++	int w = p.map_w * scale, h = p.map_h * scale;
++	uint8_t *rgba = (uint8_t *)malloc((size_t)w * h * 4);
++	if (rgba) {
++		for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
++			int tile = p.megatiles[(y / scale) * p.map_w + x / scale] & 0x7fff;
++			size_t at = 4 * tile + (y % scale) * 2 + x % scale;
++			uint8_t colour = at < p.mmni_size ? p.mmni[at] : 0;
++			uint8_t *pixel = rgba + 4 * (y * w + x);
++			memcpy(pixel, p.rgb + 3 * colour, 3);
++			pixel[3] = 255;
++		}
++		for (int i = 0; i < p.unit_count; i++) {
++			const KpPreviewUnit *u = &p.units[i];
++			if (!u->resource) continue;
++			int x = u->x * scale / 32, y = u->y * scale / 32;
++			if (x >= w || y >= h) continue;
++			uint8_t *dot = rgba + 4 * (y * w + x);
++			dot[0] = 0;
++			dot[1] = dot[2] = 255;
++		}
++		send_map_thumbnail(file, w, h, rgba);
++		free(rgba);
++	}
++	kp_map_preview_free(&preview);
++}
++#endif
++
+ /* LoadMapEntryInfo 0x45d870 of the map entry index: its status and the gluAll text of an unreadable one (66 missing,
+  * 62 its name too long, 60 a later version's, 63 another refusal), else the header's information; a saved game's by
+  * load_save_entry. */
+@@ -1737,6 +1792,10 @@ static void load_entry(void *host, KpUi *ui, int index)
+ 	memcpy(e->user_select, h.user_select, sizeof e->user_select);
+ 	e->first_human = h.first_human;
+ 	e->status = 0;
++#ifdef __EMSCRIPTEN__
++	if (ui->single_slot && !ui->launcher_bonus && h.width && h.height && h.width <= 256 && h.height <= 256)
++		map_thumbnail(f, e->file, path);
++#endif
+ }
+ 
+ int kp_flow_entry_map(KpFlow *f, int index, KpMapHeader *h, char *path, size_t size)
+@@ -3587,6 +3646,13 @@ static void save_requests(KpFlow *f)
+ 			say(f, "loaded %s", name);
+ #ifdef __EMSCRIPTEN__
+ 			if (f->launcher) {
++				/* Autosave can run while the pause menu owns KP_PAUSED. Continue
++				 * restores the world but not that dialog. Recover existing slots too,
++				 * without unpausing a scripted sequence or the result screen. */
++				KpGame *g = f->session->g;
++				if (strcmp(name, WEB_SLOT) == 0 && !f->net_game && !f->playing_replay &&
++					!g->trig.paused && !g->trig.result_dialog && kp_scalar(g, KP_PAUSED) == 1)
++					kp_scalar_set(g, KP_PAUSED, 0);
+ 				launcher_event("loaded", current_name(f), 0, "");
+ 				launcher_event("playing", current_name(f), 0, "");
+ 			}
+diff --git a/native/kp_app/kp_map_preview.c b/native/kp_app/kp_map_preview.c
+index a6cf7bc..2d412e1 100644
+--- a/native/kp_app/kp_map_preview.c
++++ b/native/kp_app/kp_map_preview.c
+@@ -31,7 +31,7 @@ int kp_map_preview_load(KpMapPreview *mp, const KpFiles *files, const KpDat *dat
+ 	if ((tileset = kp_preview_tileset(&chk)) < 0) {
+ 		snprintf(err->msg, sizeof err->msg, "preview: no DIM or ERA");
+ 		rc = -1;
+-	} else if (kp_tileset_from_files(&mp->tileset, files, tileset, err) != 0) {
++	} else if (kp_tileset_for_preview(&mp->tileset, files, tileset, err) != 0) {
+ 		rc = -1;
+ 	} else if (kp_preview_build(&mp->world, &chk, mp->tileset.cv5, (size_t)mp->tileset.groups * KP_DERIVE_CV5_GROUP, dat,
+ 		template_record, expansion, why, sizeof why) != 0) {
+diff --git a/native/kp_present/kp_canvas.c b/native/kp_present/kp_canvas.c
+index 977dd79..5066fc8 100644
+--- a/native/kp_present/kp_canvas.c
++++ b/native/kp_present/kp_canvas.c
+@@ -266,6 +266,10 @@ static void place_phone_pause(KpCanvas *c, KpUi *ui, int32_t l, int32_t t, int32
+ 	c->pause.close = kp_ui_web_pause_close(ui, dialog);
+ 	c->pause.close_side = phone_min(w / 6, ui->launcher_touch ? 70 : 38);
+ 	if (c->pause.close >= 0) close_room = c->pause.close_side + 8;
++	/* Keep the full height for the controls on wide phones. Centre the window
++	 * and put the close control just outside its top right corner. */
++	int side_close = close_room && w > h && w - 2 * close_room >= (h - 36) * s->w / s->h;
++	if (side_close) close_room = 0;
+ 	h -= close_room;
+ 	pw = w - 36;
+ 	if (pw > 560) pw = 560;
+@@ -280,7 +284,7 @@ static void place_phone_pause(KpCanvas *c, KpUi *ui, int32_t l, int32_t t, int32
+ 	c->pause.h = ph;
+ 	x = l + (w - pw) / 2;
+ 	y = t + close_room + (h - ph) / 2;
+-	c->pause.close_x = x + pw - c->pause.close_side;
++	c->pause.close_x = x + pw + (side_close ? 8 : -c->pause.close_side);
+ 	c->pause.close_y = y - close_room;
+ 	add_place(c, dialog, x, y);
+ }
+diff --git a/native/kp_present/kp_phone_briefing.h b/native/kp_present/kp_phone_briefing.h
+index bc2a1e3..8fda2bd 100644
+--- a/native/kp_present/kp_phone_briefing.h
++++ b/native/kp_present/kp_phone_briefing.h
+@@ -115,7 +115,7 @@ static void phone_briefing_text(KpUiCanvas *out, KpUi *ui, int dialog, PhoneBox
+ 			text.y += 28;
+ 			text.h -= 28;
+ 		}
+-		if (i >= 0 && phone_web_label(ui, &ui->controls[i], text, ui->controls[i].text, 4, 0)) return;
++		if (i >= 0 && phone_web_label(ui, &ui->controls[i], text, ui->controls[i].text, 25, 0)) return;
+ 		phone_briefing_ink(ui, dialog, -1);
+ 		phone_briefing_ink(ui, dialog, -11);
+ 	} else {
+diff --git a/native/kp_present/kp_phone_hud.h b/native/kp_present/kp_phone_hud.h
+index 17ea2a6..0d9ac62 100644
+--- a/native/kp_present/kp_phone_hud.h
++++ b/native/kp_present/kp_phone_hud.h
+@@ -294,7 +294,7 @@ static void hud_status_art(KpCanvas *c, KpUi *ui, int dialog, const KpUiControl
+ 	}
+ }
+ 
+-static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area)
++static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources)
+ {
+ 	const KpUiControl *name = NULL, *wire = NULL, *progress = NULL;
+ 	const KpUiControl *vitals[2], *details[8], *slots[15];
+@@ -316,20 +316,44 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area)
+ 		}
+ 	}
+ 	if (name) {
+-		(void)phone_menu_label(name->text, area.x, y, area.w, 34, 8, 0);
+-		y += 36;
++		/* Use the free space beside the counters on wide phones. This leaves
++		 * the full column for vitals and the upgrade/production icons. */
++		int title_w = phone_min(area.w, resources.x - area.x - 12);
++		if (c->w > c->h && title_w >= 200) {
++			(void)phone_menu_label(name->text, area.x, resources.y, title_w, resources.h, 8, 0);
++		} else {
++			(void)phone_menu_label(name->text, area.x, y, area.w, 34, 8, 0);
++			y += 36;
++		}
+ 	}
+ 	rail = wire ? phone_min(92, phone_max(50, area.w / 3)) : 0;
+ 	text_x = area.x + (wire ? rail + gap : 0);
+ 	text_width = area.x + area.w - text_x;
+ 	if (wire) {
+ 		PhoneBox source = control_rect(wire);
+-		PhoneBox art = phone_fit(phone_box(area.x, y, rail, 66), source.w, source.h);
++		int wire_h = phone_max(48, phone_min(66, area.y + area.h - y - (nv + 1) * line));
++		PhoneBox art = phone_fit(phone_box(area.x, y, rail, wire_h), source.w, source.h);
+ 		hud_status_art(c, ui, status, wire, art, 0);
+-		bottom = y + 66 + nv * line;
+-		for (int j = 0; j < nv; j++)
+-			(void)phone_menu_label(vitals[j]->text, area.x, y + 66 + j * line, rail, line,
+-				kp_ui_web_status_kind(ui, vitals[j]), 0);
++		bottom = y + wire_h;
++		for (int j = 0; j < nv; j++) {
++			const uint8_t *value = vitals[j]->text;
++			/* The original HP control joins shields and health. In the narrow
++			 * wireframe column reserve a separate line for each when it fits. */
++			if (value == (const uint8_t *)ui->status.hp_text &&
++				bottom + (nv - j + 1) * line <= area.y + area.h) {
++				const char *start = (const char *)value, *space = strchr(start, ' ');
++				if (space) {
++					char shields[sizeof ui->status.hp_text];
++					memcpy(shields, start, (size_t)(space - start));
++					shields[space - start] = '\0';
++					(void)phone_menu_label((const uint8_t *)shields, area.x, bottom, rail, line, 27, 0);
++					bottom += line;
++					value = (const uint8_t *)(space + 1);
++				}
++			}
++			(void)phone_menu_label(value, area.x, bottom, rail, line, kp_ui_web_status_kind(ui, vitals[j]), 0);
++			bottom += line;
++		}
+ 	}
+ 	slots_y = y;
+ 	work = progress ? kp_ui_web_status_work(ui) : NULL;
+@@ -363,7 +387,7 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area)
+ 		if (ns > 4 || (wire && width < ns * 39)) {
+ 			left = area.x;
+ 			width = area.w;
+-			if (wire) slots_y = phone_max(slots_y, y + 66 + nv * line);
++			if (wire) slots_y = phone_max(slots_y, bottom);
+ 		}
+ 		slots_y += nd || progress || (left == area.x && wire) ? gap : 0;
+ 		int columns = phone_min(ns, phone_max(1, width / 39));
+@@ -601,20 +625,23 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ 	place_phone_pause(c, ui, bounds.x, bounds.y, bounds.w, bounds.h);
+ 	kp_ui_canvas_begin(ui, &c->canvas);
+ 	kp_ui_canvas_game_view(ui, &c->canvas, 0, 0);
+-	hud_minimap(c, ui, mini);
+-	PhoneBox leaderboard = mini;
+-	int has_face = ui->portrait.control >= 0 && (ui->controls[ui->portrait.control].flags & KP_UI_VISIBLE);
+-	if (!landscape && has_face)
+-		leaderboard.h = face.y + face.h - mini.y;
+-	hud_leaderboard(c, ui, leaderboard);
+-	hud_menu(c, ui, menu);
+-	hud_resources(c, ui, resource);
+-	int unit_bottom = hud_unit(c, ui, unit);
+-	hud_portrait(c, ui, face);
+-	hud_commands(c, ui, safe, button, gap);
+-	if (!ui->menu_depth) {
+-		hud_tooltip(ui, safe, resource, unit, unit_bottom, mini, face, has_face, landscape);
+-		hud_messages(c, ui, messages);
++	/* Pause owns input. Do not composite the inaccessible console behind its dialog. */
++	if (c->pause.dialog < 0) {
++		hud_minimap(c, ui, mini);
++		PhoneBox leaderboard = mini;
++		int has_face = ui->portrait.control >= 0 && (ui->controls[ui->portrait.control].flags & KP_UI_VISIBLE);
++		if (!landscape && has_face)
++			leaderboard.h = face.y + face.h - mini.y;
++		hud_leaderboard(c, ui, leaderboard);
++		hud_menu(c, ui, menu);
++		hud_resources(c, ui, resource);
++		int unit_bottom = hud_unit(c, ui, unit, resource);
++		hud_portrait(c, ui, face);
++		hud_commands(c, ui, safe, button, gap);
++		if (!ui->menu_depth) {
++			hud_tooltip(ui, safe, resource, unit, unit_bottom, mini, face, has_face, landscape);
++			hud_messages(c, ui, messages);
++		}
+ 	}
+ 
+ 	for (int i = 0; i < count; i++) {
+diff --git a/native/kp_present/kp_present.h b/native/kp_present/kp_present.h
+index fe12e85..fbd061c 100644
+--- a/native/kp_present/kp_present.h
++++ b/native/kp_present/kp_present.h
+@@ -954,6 +954,8 @@ typedef struct {
+  * the converter's rules (scdata/kpf/kpd.py build_tileset): the palette, cycles (the profile's compiled CYCn), CV5,
+  * megatile flags and MMNI; the sheet and the edges as indices. */
+ int kp_tileset_from_files(KpTileset *t, const KpFiles *files, int index, KpError *err);
++/* Lobby previews need only the palette, cycles, CV5 and minimap colours. */
++int kp_tileset_for_preview(KpTileset *t, const KpFiles *files, int index, KpError *err);
+ void kp_tileset_free(KpTileset *t);
+ /* ImportMapTiles 0x445720 over the mission's MTXM: the megatile id of each cell (bit 15 the tile's high bit), w * h;
+  * -1 with *bad_cell when a tile selects a missing CV5 group. */
+diff --git a/native/kp_present/kp_responsive.h b/native/kp_present/kp_responsive.h
+index acb0337..54c9f0a 100644
+--- a/native/kp_present/kp_responsive.h
++++ b/native/kp_present/kp_responsive.h
+@@ -214,6 +214,12 @@ find_popup:
+ 			p->trim_h = 132;
+ 		}
+ 		p->window = phone_fit(area, dw, dh - p->trim_h);
++		/* The original 360x200 confirmation has room for only a few short lines.
++		 * Scale its artwork and hit areas together for the saved mission caption. */
++		if (dw == 360 && dh == 200 && kp_ui_menus_text_popup(ui, p->popup)) {
++			int height = phone_min(area.h, p->window.w * 4 / 5);
++			p->window = phone_centre(area, p->window.w, height);
++		}
+ 		p->close_box = phone_box(p->window.x + p->window.w - side, p->window.y - side - 8, side, side);
+ 		if (!p->home && dw == 380 && dh == 251) {
+ 			p->list = kp_ui_find_control(ui, p->popup, 6);
+@@ -267,7 +273,10 @@ int kp_phone_point(const KpCanvas *canvas, KpUi *ui, int32_t *x, int32_t *y, int
+ 			return 1;
+ 		}
+ 		*x = d->left + (*x - p.window.x) * d->bitmap.w / p.window.w;
+-		*y = d->top + phone_popup_y(&p, (*y - p.window.y) * d->bitmap.w / p.window.w, 0);
++		int local_y = (*y - p.window.y) * d->bitmap.w / p.window.w;
++		if (d->bitmap.w == 360 && d->bitmap.h == 200 && kp_ui_menus_text_popup(ui, p.popup))
++			local_y = (*y - p.window.y) * d->bitmap.h / p.window.h;
++		*y = d->top + phone_popup_y(&p, local_y, 0);
+ 		if (close && *x >= d->left + close->left && *x <= d->left + close->right &&
+ 			*y >= d->top + close->top && *y <= d->top + close->bottom) *x = *y = -1;
+ 		if (d->bitmap.w == 360 && d->bitmap.h == 200 && *y - d->top >= 147 && *y - d->top < 200)
+@@ -390,11 +399,12 @@ static void phone_label(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox slot
+ 	phone_blit(out, surface, ink, target, 1);
+ }
+ 
+-static void phone_animation(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox slot, int race)
++static void phone_animation(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox slot, const PhoneLayout *layout)
+ {
+ 	static const int16_t clip[4] = { 0, 0, 639, 479 };
+ 	KpUiSurface *s = ui->text.target;
+ 	const uint8_t *text = c->text;
++	int race = !layout->home, disk_x = -1, disk_w = 0;
+ 	int k, left = 640, top = 480, right = 0, bottom = 0, fade = -1;
+ 	uint16_t opacity = 0;
+ 	PhoneBox bounds, target;
+@@ -403,6 +413,10 @@ static void phone_animation(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox
+ 	for (k = c->clips; k >= 0; k = ui->flc[k].next) {
+ 		KpUiFlcClip *f = &ui->flc[k];
+ 		if (f->flags & 8) continue; /* hover ornament, outside the steady footprint */
++		if (race && !layout->portrait && f->w && f->name && strstr(f->name, "\\disk.smk")) {
++			disk_x = c->left + f->x + f->w / 2;
++			disk_w = f->w;
++		}
+ 		left = phone_min(left, c->left + f->x);
+ 		top = phone_min(top, c->top + f->y);
+ 		right = phone_max(right, c->left + f->x + f->w);
+@@ -444,7 +458,18 @@ static void phone_animation(KpUi *ui, KpUiCanvas *out, KpUiControl *c, PhoneBox
+ 	bottom = phone_min(bottom, 480);
+ 	if (right <= left || bottom <= top) return;
+ 	bounds = phone_box(left, top, right - left, bottom - top);
+-	target = phone_fit(slot, bounds.w, bounds.h);
++	/* Each landscape column is centred on the original platform. Limit the
++	 * platform to 70% of the column on narrow screens so the asymmetric
++	 * Terran clip can overhang without shrinking the figure or its base. */
++	if (disk_w && disk_x >= left && disk_x < right) {
++		PhoneBox fit = slot;
++		fit.w = slot.w * 7 * bounds.w / (10 * disk_w);
++		target = phone_fit(fit, bounds.w, bounds.h);
++		target.x = slot.x + slot.w / 2 - ((disk_x - left) * target.w + bounds.w / 2) / bounds.w;
++		target.y = slot.y + slot.h - target.h;
++	} else {
++		target = phone_fit(slot, bounds.w, bounds.h);
++	}
+ 	/* Keep the hover animation's extra extent. Its transform follows the
+ 	 * stationary disk instead of moving the figure as hover changes. */
+ 	if (!ui->launcher_touch && (c->flags & KP_UI_HOVER)) {
+@@ -474,12 +499,16 @@ static void phone_modeless_labels(KpUi *ui, int dialog, PhoneBox area, int trim_
+ 		if ((c->flags & KP_UI_HOTKEY_PREFIX) && *label) label++;
+ 		if (c->type == 3 || c->type == 4) {
+ 			x += 5 + (c->type == 3 ? ui->theme.option_size : ui->theme.check_size);
+-			style = 4;
++			style = c->type == 3 && ui->menu_depth ? 26 : 21;
++		} else if (s->w == 264 && s->h == 288 && c->id == -1 && c->top >= 36) {
++			/* snd_dlg.bin: captions above the rails and the two ends below them. */
++			style = trim_h && (c->top == 68 || c->top == 120) ? (c->type == 9 ? 22 : 23) : 21;
+ 		} else if (ui->menu_depth && c->type == 9) {
+-			style = 4;
++			style = 25;
+ 		}
+ 		if (strcmp((const char *)label, "Digital Volume") == 0) label = (const uint8_t *)"Effects Volume";
+-		if (ui->menu_depth && strcmp((const char *)label, "Main Menu") == 0) style = 11;
++		if (ui->menu_depth && c->right - c->left + 1 == 107 && c->bottom - c->top + 1 == 44)
++			style = 11;
+ 		slot = phone_box(area.x + x * area.w / s->w, area.y + y * area.h / full_h,
+ 			(c->right - x + 1) * area.w / s->w, (c->bottom - c->top + 1) * area.h / full_h);
+ 		(void)phone_web_label(ui, c, slot, label, style, 0);
+@@ -502,9 +531,11 @@ static int phone_text_popup(KpUiCanvas *out, KpUi *ui, const PhoneLayout *p)
+ 		slot = phone_box(w.x + c->left * w.w / art.w, w.y + c->top * w.h / art.h,
+ 			(c->right - c->left + 1) * w.w / art.w, (c->bottom - c->top + 1) * w.h / art.h);
+ 		if ((c->flags & KP_UI_HOTKEY_PREFIX) && *text) text++;
+-		int style = (c->id == 1 || c->id == 3) ? 0 : 3;
++		int style = (c->id == 1 || c->id == 3) ? 0 : 24;
+ 		if (c->id == 1 && (strcmp((const char *)text, "Continue") == 0 ||
+-			strncmp(ui->menus.popup_text, "Start ", 6) == 0)) style = 10;
++			strcmp((const char *)text, "Продолжить") == 0 ||
++			strncmp(ui->menus.popup_text, "Start ", 6) == 0 ||
++			strncmp(ui->menus.popup_text, "Начать ", strlen("Начать ")) == 0)) style = 10;
+ 		if (!phone_web_label(ui, c, slot, text, style, 0)) return 0;
+ 	}
+ 	phone_blit(out, &art, phone_box(0, 0, art.w, art.h), w, 0);
+@@ -687,7 +718,7 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 		}
+ 		for (k = 0; k < 4; k++) {
+ 			int i = kp_ui_find_control(ui, ui->menus.screen, (int16_t)(k == 3 ? 2 : k + 3));
+-			if (i >= 0) phone_animation(ui, out, &ui->controls[i], art[k], 0);
++			if (i >= 0) phone_animation(ui, out, &ui->controls[i], art[k], &p);
+ 		}
+ 	} else {
+ 		/* Keep the theme's original frame at the outside of the display. */
+@@ -721,7 +752,7 @@ static int phone_draw(KpCanvas *c, KpUi *ui)
+ 				figure.w -= 12;
+ 				figure.x += 6;
+ 			}
+-			phone_animation(ui, out, control, figure, 1);
++			phone_animation(ui, out, control, figure, &p);
+ 			if (p.popup < 0) phone_label(ui, out, control, title, 1, p.portrait);
+ 		}
+ 	}
+diff --git a/native/kp_present/kp_tileset.c b/native/kp_present/kp_tileset.c
+index 1db4d9c..da75b15 100644
+--- a/native/kp_present/kp_tileset.c
++++ b/native/kp_present/kp_tileset.c
+@@ -91,7 +91,7 @@ static int sheet_megatile(KpTileset *t, const uint8_t *vx4, const uint8_t *vr4,
+ 	return 0;
+ }
+ 
+-int kp_tileset_from_files(KpTileset *t, const KpFiles *files, int index, KpError *err)
++static int load_tileset(KpTileset *t, const KpFiles *files, int index, int preview, KpError *err)
+ {
+ 	static const char *const EXT[6] = { "cv5", "vx4", "vr4", "vf4", "wpe", "grp" };
+ 	enum { CV5, VX4, VR4, VF4, WPE, GRP };
+@@ -110,6 +110,7 @@ int kp_tileset_from_files(KpTileset *t, const KpFiles *files, int index, KpError
+ 	}
+ 	name = KP_TILESET_NAMES[index];
+ 	for (k = 0; k < 6; k++) {
++		if (preview && (k == VF4 || k == GRP)) continue;
+ 		snprintf(path, sizeof path, "tileset\\%s.%s", name, EXT[k]);
+ 		if (!(data[k] = kp_files_need(files, path, &size[k], err))) goto done;
+ 	}
+@@ -118,7 +119,7 @@ int kp_tileset_from_files(KpTileset *t, const KpFiles *files, int index, KpError
+ 		tileset_fail(err, name, "a CV5, VX4, VR4 or VF4 size is not a multiple of its record");
+ 		goto done;
+ 	}
+-	if (size[VX4] / VX4_RECORD != size[VF4] / VF4_RECORD) {
++	if (!preview && size[VX4] / VX4_RECORD != size[VF4] / VF4_RECORD) {
+ 		tileset_fail(err, name, "VF4 and VX4 have different record counts");
+ 		goto done;
+ 	}
+@@ -155,41 +156,51 @@ int kp_tileset_from_files(KpTileset *t, const KpFiles *files, int index, KpError
+ 		t->cycles.high[k] = cycl->data[3 + 2 * k];
+ 		for (i = t->cycles.low[k]; i <= t->cycles.high[k]; i++) t->cycled[i] = 1;
+ 	}
++	t->owned_mmni = (uint8_t *)malloc((size_t)megas * 4 + 1);
++	if (!t->owned_mmni) {
++		tileset_fail(err, name, "out of memory");
++		goto done;
++	}
++	for (m = 0; m < megas; m++) {
++		static const int CELLS[4] = { 0, 1, 4, 5 }; /* kpd.minimap_colours: the flip bit ignored */
++		for (k = 0; k < 4; k++) {
++			uint32_t mini = (kp_le_u16(data[VX4] + (size_t)m * VX4_RECORD + 2 * (size_t)CELLS[k]) & 0xfffe) >> 1;
++			size_t at = (size_t)mini * VR4_RECORD + MINIMAP_PIXEL;
++			t->owned_mmni[4 * m + (uint32_t)k] = at < size[VR4] ? data[VR4][at] : 0;
++		}
++	}
++	t->megatiles = megas;
++	t->mmni = t->owned_mmni;
++	t->mmni_size = (size_t)megas * 4;
++	t->owned_cv5 = data[CV5];
++	data[CV5] = NULL;
++	t->cv5 = t->owned_cv5;
++	if (preview) {
++		rc = 0;
++		goto done;
++	}
+ 	t->sheet_w = SHEET_COLUMNS * MEGATILE;
+ 	t->sheet_h = (int32_t)((megas + SHEET_COLUMNS - 1) / SHEET_COLUMNS) * MEGATILE;
+ 	flags = (uint32_t *)malloc(((size_t)megas + 1) * sizeof *flags);
+ 	t->owned_flags = (uint8_t *)malloc((size_t)megas * 4 + 1);
+-	t->owned_mmni = (uint8_t *)malloc((size_t)megas * 4 + 1);
+ 	t->owned_sheet = (uint8_t *)calloc((size_t)t->sheet_w * (size_t)t->sheet_h + 1, 1);
+-	if (!flags || !t->owned_flags || !t->owned_mmni || !t->owned_sheet) {
++	if (!flags || !t->owned_flags || !t->owned_sheet) {
+ 		tileset_fail(err, name, "out of memory");
+ 		goto done;
+ 	}
+ 	kp_terrain_megatile_flags(data[VF4], size[VF4], flags);
+ 	for (m = 0; m < megas; m++) {
+-		static const int CELLS[4] = { 0, 1, 4, 5 }; /* kpd.minimap_colours: the flip bit ignored */
+ 		t->owned_flags[4 * m] = (uint8_t)flags[m];
+ 		t->owned_flags[4 * m + 1] = (uint8_t)(flags[m] >> 8);
+ 		t->owned_flags[4 * m + 2] = (uint8_t)(flags[m] >> 16);
+ 		t->owned_flags[4 * m + 3] = (uint8_t)(flags[m] >> 24);
+-		for (k = 0; k < 4; k++) {
+-			uint32_t mini = (kp_le_u16(data[VX4] + (size_t)m * VX4_RECORD + 2 * (size_t)CELLS[k]) & 0xfffe) >> 1;
+-			size_t at = (size_t)mini * VR4_RECORD + MINIMAP_PIXEL;
+-			t->owned_mmni[4 * m + (uint32_t)k] = at < size[VR4] ? data[VR4][at] : 0;
+-		}
+ 		if (sheet_megatile(t, data[VX4], data[VR4], size[VR4], m, name, err) != 0) goto done;
+ 	}
+ 	t->mflags = t->owned_flags;
+-	t->megatiles = megas;
+-	t->mmni = t->owned_mmni;
+-	t->mmni_size = (size_t)megas * 4;
+ 	t->sheet = t->owned_sheet;
+ 	t->sheet_count = (uint16_t)megas;
+ 	t->sheet_columns = SHEET_COLUMNS;
+ 	if (edges_from_grp(t, data[GRP], size[GRP], name, err) != 0) goto done;
+-	t->owned_cv5 = data[CV5];
+-	data[CV5] = NULL;
+-	t->cv5 = t->owned_cv5;
+ 	rc = 0;
+ done:
+ 	free(flags);
+@@ -198,6 +209,16 @@ done:
+ 	return rc;
+ }
+ 
++int kp_tileset_from_files(KpTileset *t, const KpFiles *files, int index, KpError *err)
++{
++	return load_tileset(t, files, index, 0, err);
++}
++
++int kp_tileset_for_preview(KpTileset *t, const KpFiles *files, int index, KpError *err)
++{
++	return load_tileset(t, files, index, 1, err);
++}
++
+ void kp_tileset_free(KpTileset *t)
+ {
+ 	free(t->owned_cv5);

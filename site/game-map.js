@@ -26,11 +26,19 @@ export function createRandomMap(layer, place, cleanText) {
   const list = node('div', 'game-random-list');
   list.setAttribute('aria-label', 'Maps');
   const details = node('div', 'game-random-details');
+  const overview = node('div', 'game-map-overview');
+  const preview = node('canvas', 'game-map-preview');
+  preview.hidden = true;
+  const previews = new Map();
+  let shownPreview = null;
   const mapTitle = node('h3', 'game-map-title');
   const facts = node('p', 'game-map-facts');
   const description = node('p', 'game-map-description');
   const fields = node('div', 'game-map-fields');
-  details.append(mapTitle, facts, description, fields);
+  const summary = node('div', 'game-map-summary');
+  summary.append(mapTitle, facts, description);
+  overview.append(preview, summary);
+  details.append(overview, fields);
   body.append(list, details);
 
   const footer = node('div', 'game-random-footer');
@@ -50,7 +58,7 @@ export function createRandomMap(layer, place, cleanText) {
 
   let visible = false, revision = -1, selected = -1, previousField = null;
   let russian = false, bonusDir = null;
-  let openField = null, drag = null;
+  let openField = null, drag = null, scrollFrame = 0;
   const changes = [];
   const slots = new Map();
   const selectMap = value => changes.push((5 << 16) | (value + 1));
@@ -69,6 +77,18 @@ export function createRandomMap(layer, place, cleanText) {
     if (element.textContent !== text) element.textContent = text;
   }
 
+  function showPreview(file) {
+    const image = previews.get(file);
+    if (image === shownPreview) return;
+    shownPreview = image;
+    preview.hidden = !image;
+    if (image) {
+      preview.width = image.width;
+      preview.height = image.height;
+      preview.getContext('2d').putImageData(image, 0, 0);
+    }
+  }
+
   function updateLabels() {
     const title = bonusDir === null ? (russian ? 'Случайная карта' : 'Random Map') :
       bonusFolderTitle(bonusDir, russian);
@@ -84,6 +104,8 @@ export function createRandomMap(layer, place, cleanText) {
     if (!openField) return;
     const { trigger } = openField;
     const pointerId = drag?.id;
+    cancelAnimationFrame(scrollFrame);
+    scrollFrame = 0;
     drag = openField = null;
     trigger.setAttribute('aria-expanded', 'false');
     picker.hidden = true;
@@ -118,10 +140,10 @@ export function createRandomMap(layer, place, cleanText) {
     const margin = 6;
     const lowerRoom = frame.bottom - anchor.bottom - margin * 2;
     const upperRoom = anchor.top - frame.top - margin * 2;
-    const height = Math.min(295, picker.scrollHeight);
-    const below = lowerRoom >= height || lowerRoom >= upperRoom;
     const width = Math.min(frame.width - 2 * margin, Math.max(anchor.width, 180));
     picker.style.width = `${width}px`;
+    const height = picker.scrollHeight + 2;
+    const below = lowerRoom >= height || lowerRoom >= upperRoom;
     picker.style.left = `${Math.max(frame.left + margin, Math.min(anchor.right - width, frame.right - width - margin))}px`;
     picker.style.maxHeight = `${Math.max(44, below ? lowerRoom : upperRoom)}px`;
     picker.style.top = `${below ? anchor.bottom + margin : anchor.top - margin - picker.offsetHeight}px`;
@@ -142,17 +164,43 @@ export function createRandomMap(layer, place, cleanText) {
     return option?.parentElement === picker ? Number(option.dataset.index) : -1;
   }
 
-  function trackOption(event) {
-    if (event.pointerId !== drag?.id) return;
-    const box = picker.getBoundingClientRect();
-    if (event.clientX >= box.left && event.clientX <= box.right) {
-      if (event.clientY > box.top && event.clientY < box.top + 16) picker.scrollTop -= 12;
-      if (event.clientY < box.bottom && event.clientY > box.bottom - 16) picker.scrollTop += 12;
-    }
-    const index = optionAt(event.clientX, event.clientY);
+  function highlightOption() {
+    const index = optionAt(drag.x, drag.y);
+    if (drag.index === index) return;
     picker.children[drag.index]?.removeAttribute('data-tracked');
     picker.children[index]?.setAttribute('data-tracked', '');
     drag.index = index;
+  }
+
+  // A short landscape screen may fit only a few choices. Keep scrolling
+  // at the edge even when a held finger stops generating pointer events.
+  function scrollPicker(now) {
+    scrollFrame = 0;
+    if (!drag?.direction) return;
+    const before = picker.scrollTop;
+    picker.scrollTop += drag.direction * Math.max(1, Math.min(32, now - drag.time) * .22);
+    drag.time = now;
+    if (picker.scrollTop === before) return;
+    highlightOption();
+    scrollFrame = requestAnimationFrame(scrollPicker);
+  }
+
+  function trackOption(event) {
+    if (event.pointerId !== drag?.id) return;
+    const {clientX: x, clientY: y} = event;
+    const box = picker.getBoundingClientRect();
+    drag.x = x;
+    drag.y = y;
+    drag.direction = 0;
+    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+      if (y < box.top + 18) drag.direction = -1;
+      else if (y > box.bottom - 18) drag.direction = 1;
+    }
+    if (drag.direction && !scrollFrame) {
+      drag.time = performance.now();
+      scrollFrame = requestAnimationFrame(scrollPicker);
+    }
+    highlightOption();
   }
 
   function releaseOption(event) {
@@ -162,7 +210,8 @@ export function createRandomMap(layer, place, cleanText) {
     else closePicker();
   }
 
-  window.addEventListener('resize', () => { if (openField) positionPicker(); });
+  window.addEventListener('blur', closePicker);
+  new ResizeObserver(() => { if (openField) positionPicker(); }).observe(screen);
   document.addEventListener('pointerdown', event => {
     if (openField && !picker.contains(event.target) && !openField.trigger.contains(event.target)) closePicker();
   }, true);
@@ -176,6 +225,16 @@ export function createRandomMap(layer, place, cleanText) {
   };
 
   return {
+    needsPreview(file) {
+      return !previews.has(file);
+    },
+    preview(file, width, height, rgba) {
+      // Copy the small minimap before the engine releases the preview world.
+      const image = new ImageData(width, height);
+      image.data.set(rgba);
+      if (previews.size >= 32) previews.delete(previews.keys().next().value);
+      previews.set(file, image);
+    },
     setLanguage(isRussian) {
       russian = isRussian;
       back.setAttribute('aria-label', russian ? 'Назад' : 'Back');
@@ -188,16 +247,17 @@ export function createRandomMap(layer, place, cleanText) {
     frame(x, y, w, h, nextRevision, row, name, attributes, summary, canStart, canShuffle, folder, file) {
       place(screen, x, y, w, h);
       visible = true;
-      screen.hidden = false;
+      if (screen.hidden) screen.hidden = false;
       previousField = null;
       for (const field of slots.values()) field.used = false;
       if (bonusDir !== folder) {
         bonusDir = folder;
+        screen.classList.toggle('game-bonus-root', folder === '');
+        screen.classList.toggle('game-bonus-folder', Boolean(folder));
         updateLabels();
       }
       const bonus = bonusDir !== null;
       const root = bonusDir === '';
-      screen.classList.toggle('game-bonus-root', root);
       const rebuild = revision !== nextRevision;
       if (rebuild) {
         revision = nextRevision;
@@ -208,16 +268,19 @@ export function createRandomMap(layer, place, cleanText) {
         list.children[selected]?.removeAttribute('aria-current');
         list.children[row]?.setAttribute('aria-current', 'true');
         selected = row;
+        details.scrollTop = 0;
       }
+      showPreview(bonus ? null : file);
       const translated = russian && !bonus ? russianMap(file) : undefined;
       write(mapTitle, bonus ? (file ? bonusTitle(file, russian) : '') : translated?.[0] ?? cleanText(name));
       write(facts, bonus ? '' : russian ? russianMapFacts(cleanText(attributes)) : cleanText(attributes));
       write(description, bonus ? (file ? bonusDescription(file, cleanText(summary), russian) : '') :
         translated?.[1] ?? cleanText(summary));
-      start.hidden = root;
-      start.disabled = !canStart || (bonus && !window.Module.kpLauncher.bonusOpen(bonusDir, file));
-      shuffle.hidden = bonus;
-      shuffle.disabled = !canShuffle;
+      const disabled = !canStart || (bonus && !window.Module.kpLauncher.bonusOpen(bonusDir, file));
+      if (start.hidden !== root) start.hidden = root;
+      if (start.disabled !== disabled) start.disabled = disabled;
+      if (shuffle.hidden !== bonus) shuffle.hidden = bonus;
+      if (shuffle.disabled === Boolean(canShuffle)) shuffle.disabled = !canShuffle;
       return rebuild;
     },
     map(name, index, kind, file) {
@@ -278,7 +341,7 @@ export function createRandomMap(layer, place, cleanText) {
       if (row !== nextRow) fields.insertBefore(row, nextRow);
       previousField = row;
       field.used = true;
-      row.hidden = false;
+      if (row.hidden) row.hidden = false;
       const label = cleanText(name).replace(/:$/, '');
       if (field.name !== label) {
         field.name = label;
@@ -291,7 +354,7 @@ export function createRandomMap(layer, place, cleanText) {
       field.value = value;
       field.options = names;
       write(trigger, names[value] || '');
-      trigger.disabled = disabled;
+      if (trigger.disabled !== Boolean(disabled)) trigger.disabled = disabled;
       if (openField === field && changed) {
         renderChoices();
         positionPicker();
@@ -303,8 +366,12 @@ export function createRandomMap(layer, place, cleanText) {
         revision = selected = -1;
         changes.length = 0;
       }
-      screen.hidden = !visible;
-      if (visible) for (const field of slots.values()) field.row.hidden = !field.used;
+      if (screen.hidden === visible) screen.hidden = !visible;
+      if (visible) {
+        for (const field of slots.values()) {
+          if (!field.used && !field.row.hidden) field.row.hidden = true;
+        }
+      }
     },
     takeAction() {
       return changes.shift() || 0;

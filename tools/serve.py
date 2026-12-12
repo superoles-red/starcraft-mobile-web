@@ -18,6 +18,7 @@ PREFIX = "/generated/repack/"
 MAP_PREFIX = "/generated/local-maps/"
 MAX_MAP_BYTES = 16 * 1024 * 1024
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+         ".mjs": "text/javascript; charset=utf-8",
          ".png": "image/png", ".ttf": "font/ttf", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json",
          ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8"}
 CHUNK = 256 * 1024

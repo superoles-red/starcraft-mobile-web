@@ -8,6 +8,8 @@ const labelStyles = [
   'positive', 'button single-line', 'pause-close',
   'hud log', 'hud notice',
   'hud metadata', 'hud metadata healthy', 'hud metadata warning', 'hud metadata damaged', 'hud menu', 'hud detail',
+  'setting', 'limit left', 'limit right', 'body prompt', 'body objectives', 'setting speed',
+  'hud metadata shields',
 ];
 const plainText = text => text.replace(/[\x01-\x08\x0b-\x1f]/g, '').trim();
 const buttonLabelStyles = new Set([0, 1, 2, 10, 11]);
@@ -63,21 +65,26 @@ export function createGameMenu(canvas) {
 
   let width, height, viewWidth, viewHeight, count, active, campaign, action = 0, buildAction = 0, purchaseAction = 0;
   let tooltipVisible, tooltipKey, tooltipBox;
+  let previousCount = 0;
+  const labelFrames = [];
   let russian = false;
   const scrollPositions = new Map();
   const resources = new Map();
-  const buttonWidths = new Map();
+  const labelWidths = new Map();
   const measure = document.createElement('canvas').getContext('2d');
   const measureFont = '650 100px "Exo 2", system-ui, sans-serif';
 
-  function fitLabel(text, width, size) {
-    let unitWidth = buttonWidths.get(text);
+  function fitLabel(text, width, size, padding = 10) {
+    let unitWidth = labelWidths.get(text);
     if (unitWidth === undefined) {
       measure.font = measureFont;
       unitWidth = measure.measureText(text).width / 100;
-      if (document.fonts.check(measureFont)) buttonWidths.set(text, unitWidth);
+      if (document.fonts.check(measureFont)) {
+        if (labelWidths.size >= 512) labelWidths.delete(labelWidths.keys().next().value);
+        labelWidths.set(text, unitWidth);
+      }
     }
-    return Math.max(1, Math.min(size, Math.floor((width - 10) / Math.max(unitWidth, 1))));
+    return Math.max(1, Math.min(size, Math.floor((width - padding) / Math.max(unitWidth, 1))));
   }
 
   function showCosts(row, data) {
@@ -165,9 +172,9 @@ export function createGameMenu(canvas) {
       return next;
     },
     placement(active, valid, left, right, bottom) {
-      buildActions.hidden = !active;
+      if (buildActions.hidden === Boolean(active)) buildActions.hidden = !active;
       if (active) {
-        placeBuilding.disabled = !valid;
+        if (placeBuilding.disabled === Boolean(valid)) placeBuilding.disabled = !valid;
         buildActions.style.left = `${left * 100}%`;
         buildActions.style.right = `${right * 100}%`;
         buildActions.style.bottom = `${bottom * 100}%`;
@@ -205,7 +212,7 @@ export function createGameMenu(canvas) {
     },
     tooltip(text, x, y, w, h, data) {
       tooltipVisible = true;
-      tooltip.hidden = false;
+      if (tooltip.hidden) tooltip.hidden = false;
       const box = [x / width, y / height, w / width, h / height];
       const geometry = box.join(' ');
       if (tooltipBox !== geometry) {
@@ -221,57 +228,84 @@ export function createGameMenu(canvas) {
       }
     },
     label(text, x, y, w, h, style, scroll) {
+      // The engine submits the complete text layer every frame. Only reflow a label
+      // when its content or its canvas-to-screen transform has actually changed.
+      const index = count++;
+      let frame = labelFrames[index];
+      if (!frame) {
+        const node = element('div', 'game-menu-label');
+        labels.append(node);
+        frame = { node };
+        labelFrames.push(frame);
+      }
+      const { node } = frame;
+      const sameText = frame.text === text && frame.style === style && !node.hidden;
+      if (!sameText || scroll < frame.scroll) frame.reading = false;
+      if (sameText && frame.x === x && frame.y === y && frame.w === w && frame.h === h &&
+          frame.width === width && frame.height === height && frame.viewWidth === viewWidth &&
+          frame.viewHeight === viewHeight) {
+        if (style === 5 && frame.scroll !== scroll && !frame.reading) node.scrollTop = scroll * 1.55;
+        frame.scroll = scroll;
+        return;
+      }
+      Object.assign(frame, {text, style, x, y, w, h, width, height, viewWidth, viewHeight, scroll});
+      if (node.hidden) node.hidden = false;
       text = plainText(text);
-      const body = style >= 3 && style < 6;
       const kind = labelStyles[style];
       const buttonLabel = buttonLabelStyles.has(style);
       if (buttonLabel) text = text.replace(/\s+/g, ' ');
       const panelWidth = (viewWidth || canvas.clientWidth) * w / width;
+      const cssHeight = (viewHeight || canvas.clientHeight) * h / height;
       const episode = buttonLabel && text.match(/^(.+) ((?:Episode|Эпизод) [IVX]+)$/i);
-      const stacked = Boolean(episode) && panelWidth < 175;
-      if (stacked) text = episode[1] + '\n' + episode[2];
       const shieldAndHealth = kind.startsWith('hud metadata') && /^\d+\/\d+ \d+\/\d+$/.test(text);
       if (shieldAndHealth) text = text.replace(' ', '\u2009·\u2009');
       if (kind === 'hud log') text = text.split('\n').map(line => line.trim()).filter(Boolean).join('\n');
-      let node = labels.children[count++];
-      if (!node) {
-        node = element('div', 'game-menu-label');
-        labels.append(node);
-      }
-      if (node.textContent !== text) {
+      if (episode) {
+        node.replaceChildren(episode[1], element('small', 'game-episode', episode[2]));
+      } else if (node.textContent !== text || node.childElementCount) {
         node.textContent = text;
-        node.toggleAttribute('data-share-build', text === 'Share Build' || text === 'Поделиться сборкой');
       }
+      node.toggleAttribute('data-share-build', text === 'Share Build' || text === 'Поделиться сборкой');
       if (node.dataset.kind !== kind) node.dataset.kind = kind;
       node.toggleAttribute('data-button', buttonLabel);
-      node.toggleAttribute('data-stacked', stacked);
-      node.hidden = false;
+      node.toggleAttribute('data-episode', Boolean(episode));
+      // Manual reading takes precedence until the next spoken line or Replay.
+      if (style === 5 && !node.onwheel) {
+        const read = () => { if (frame.style === 5) frame.reading = true; };
+        node.addEventListener('touchmove', read, {passive: true});
+        node.onwheel = read;
+      }
       place(node, x, y, w, h);
-      if (kind === 'back-arrow') return;
-      if (body || kind === 'hud log' || kind === 'hud notice') {
+      if (kind.startsWith('body') || kind === 'hud log' || kind === 'hud notice' || kind === 'back-arrow') {
         if (node.dataset.size) {
           node.style.fontSize = '';
           delete node.dataset.size;
         }
-        node.scrollTop = style === 5 ? scroll * 1.55 : 0;
+        if (!sameText || (style === 5 && !frame.reading)) node.scrollTop = style === 5 ? scroll * 1.55 : 0;
         return;
       }
-      const cssHeight = (viewHeight || canvas.clientHeight) * h / height;
-      let size = Math.max(14, Math.min(28, Math.round(cssHeight * 0.48)));
-      if (style >= 6 && style <= 8) {
-        const isUnit = style === 8;
-        const usable = (panelWidth - 3) / Math.max(1, text.length * (isUnit ? 0.53 : 0.57));
-        size = Math.max(10, Math.min(isUnit ? 18 : 19, Math.floor(usable)));
+      let size = Math.max(14, Math.min(25, Math.round(cssHeight * 0.45)));
+      if (kind === 'hud unit') {
+        size = Math.max(10, fitLabel(text, panelWidth, 18, 3));
+      } else if (kind.startsWith('hud resource')) {
+        size = Math.max(10, fitLabel(text.replace(/\d/g, '0'), panelWidth, 19, 3));
       } else if (kind.startsWith('hud metadata')) {
         size = Math.max(9, Math.min(14, Math.floor(cssHeight)));
-        if (shieldAndHealth) size = Math.max(9, Math.min(size, Math.floor((panelWidth + 3) / (text.length * 0.49))));
+        if (shieldAndHealth) size = Math.max(9, fitLabel(text.replace(/\d/g, '0'), panelWidth, size, 0));
       } else if (kind === 'hud detail') {
-        size = Math.max(10, Math.min(14, Math.floor(cssHeight), Math.floor(panelWidth / (text.length * 0.51))));
+        size = Math.max(10, fitLabel(text.replace(/\d/g, '0'), panelWidth, Math.min(14, Math.floor(cssHeight)), 1));
       } else if (kind === 'hud menu') {
         size = Math.max(12, Math.min(17, Math.round(cssHeight * 0.54)));
+      } else if (kind === 'setting speed') {
+        size = fitLabel(russian ? 'Средне' : 'Medium', panelWidth, 17, 5);
+      } else if (kind === 'setting' || kind.startsWith('limit')) {
+        const cap = kind === 'setting' ? 17 : 14;
+        size = fitLabel(text, panelWidth, Math.min(cap, Math.floor(cssHeight * .85)), 5);
+      } else if (episode) {
+        size = fitLabel(episode[1], panelWidth, Math.min(27, Math.floor(cssHeight / 1.98)), 12);
       } else if (buttonLabel) {
-        size = stacked ? Math.min(fitLabel(episode[1], panelWidth, size), fitLabel(episode[2], panelWidth, size)) :
-          fitLabel(text, panelWidth, size);
+        size = fitLabel(text, panelWidth, size, Math.min(28, panelWidth * .10));
+        if (style === 11) size = fitLabel(russian ? 'Главное меню' : 'Main Menu', panelWidth, size, 14);
       } else if (kind === 'pause-close') {
         size = Math.round(cssHeight * 0.68);
       }
@@ -284,7 +318,7 @@ export function createGameMenu(canvas) {
       active = true;
       place(panel, x, y, w, h);
       place(back, x + w - backHeight, y + h + 12, backHeight, backHeight);
-      panel.hidden = back.hidden = false;
+      if (panel.hidden) panel.hidden = back.hidden = false;
       const key = `${expansion}:${race}`;
       if (key === campaign) return false;
       campaign = key;
@@ -296,7 +330,8 @@ export function createGameMenu(canvas) {
       text = plainText(text);
       const done = text.startsWith('Done - ');
       const title = text.replace(/^(?:Done|Locked) - /, '');
-      const button = element('button', 'game-menu-button game-mission', title);
+      const button = element('button', 'game-menu-button game-mission');
+      button.append(element('span', 'game-mission-title', title));
       button.type = 'button';
       button.disabled = locked;
       if (locked || done) {
@@ -310,15 +345,16 @@ export function createGameMenu(canvas) {
       list.scrollTop = scrollPositions.get(campaign) || 0;
     },
     finish() {
-      tooltip.hidden = !tooltipVisible;
+      if (tooltip.hidden === tooltipVisible) tooltip.hidden = !tooltipVisible;
       randomMap.finish();
-      for (let i = count; i < labels.children.length; i++) labels.children[i].hidden = true;
+      for (let i = count; i < previousCount; i++) labelFrames[i].node.hidden = true;
+      previousCount = count;
       if (!active && campaign !== undefined) {
         scrollPositions.set(campaign, list.scrollTop);
         campaign = undefined;
         action = 0;
       }
-      panel.hidden = back.hidden = !active;
+      if (panel.hidden === active) panel.hidden = back.hidden = !active;
     },
     suspend() {
       if (purchaseDialog.open) purchaseDialog.close();
