@@ -112,10 +112,66 @@ async function test(browser) {
   await page.waitForFunction(() => JSON.parse(localStorage['starcraft-mobile.launcher']).save?.id === 'terran/terran02');
   assert.equal(await page.locator('.group-key.occupied').count(), 0);
   assert.deepEqual(errors, []);
+  await page.close();
   console.log('PASS', safari ? 'WebKit' : 'Chromium', 'selection, groups, rotation, resume, victory and next autosave');
 }
+
+// The 13 Pro Max drawable crosses the engine's integer-scale threshold. Keep
+// the HUD proportions and type size consistent with a lower-density screen.
+async function checkPhoneHud(browser) {
+  const page = await browser.newPage({viewport: {width:428, height:926},
+    screen: {width:428, height:926}, isMobile:true, hasTouch:true, deviceScaleFactor:3});
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'standalone', {value:true});
+    Object.defineProperty(navigator, 'platform', {value:'iPhone'});
+    document.addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style');
+      style.textContent = '@media (orientation: portrait) { #safe-area { padding:47px 0 34px !important } } ' +
+        '@media (orientation: landscape) { #safe-area { padding:0 47px 21px !important } }';
+      document.head.append(style);
+    });
+  });
+  await page.goto(new URL('?mission=terran/terran01', base).href);
+  await page.locator('.game-menu-label[data-button]:visible').first().waitFor({timeout:45000});
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.game-groups:visible');
+  for (const [width,height] of [[428,926],[926,428],[390,844],[320,568]]) {
+    await page.setViewportSize({width,height});
+    await page.waitForFunction(([w,h]) => {
+      const canvas = document.querySelector('#canvas');
+      return canvas.width === 3*w && canvas.height === 3*h;
+    }, [width,height]);
+    await page.waitForTimeout(650);
+    const metrics = await page.evaluate(() => {
+      const resources = [...document.querySelectorAll('[data-kind^="hud resource"]:not([hidden])')];
+      const menu = document.querySelector('[data-kind="hud menu"]').getBoundingClientRect();
+      const grid = document.querySelector('.game-groups').getBoundingClientRect();
+      return {
+        sizes:resources.map(n => parseFloat(getComputedStyle(n).fontSize)),
+        overflow:resources.some(n => n.scrollWidth > n.clientWidth + 1),
+        width:grid.width, height:grid.height,
+        offset:menu.x + menu.width/2 - grid.x - grid.width/2,
+      };
+    });
+    assert.equal(metrics.sizes.length, 3);
+    assert.equal(new Set(metrics.sizes).size, 1);
+    assert.ok(metrics.sizes[0] >= 15);
+    assert.equal(metrics.overflow, false);
+    if (height > width) {
+      assert.ok(Math.abs(metrics.offset) < 2);
+      assert.ok(Math.abs(metrics.width / width - 0.31) < 0.01);
+      assert.ok(Math.abs(metrics.width - metrics.height) < 1);
+    }
+  }
+  await page.close();
+  console.log('PASS', safari ? 'WebKit' : 'Chromium', 'high density HUD at 3x');
+}
+
 (async () => {
   const browser = safari ? await webkit.launch() :
     await chromium.launch({channel:'chrome',args:['--enable-unsafe-swiftshader']});
-  try { await test(browser); } finally { await browser.close(); }
+  try {
+    await checkPhoneHud(browser);
+    await test(browser);
+  } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -137,6 +137,8 @@ body:has(#canvas:not([hidden])) {
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   font-family: 'Exo 2', system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   color: #dce6ec;
 }
 
@@ -708,6 +710,8 @@ body:has(#canvas:not([hidden])) {
   -webkit-tap-highlight-color: transparent;
 }
 .group-key {
+  display: grid;
+  place-items: center;
   font: 660 clamp(15px, 4.3vmin, 22px)/1 'Exo 2', sans-serif;
   color: #b1c6d2;
   text-shadow: 0 1px 2px black;

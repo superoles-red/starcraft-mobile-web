@@ -1,0 +1,255 @@
+diff --git a/native/kp_present/kp_phone_hud.h b/native/kp_present/kp_phone_hud.h
+index 603c47f..c743d6e 100644
+--- a/native/kp_present/kp_phone_hud.h
++++ b/native/kp_present/kp_phone_hud.h
+@@ -326,14 +326,25 @@ static void hud_shade(KpCanvas *c, KpUi *ui, int x, int y, int w, int h)
+ 	}
+ }
+ 
++/* Integer game scaling changes the size of the logical canvas with device
++ * pixel ratio. Use the same reference width as the fractional layout for
++ * console measurements, without changing the camera or world resolution. */
++static int hud_size(const KpCanvas *c, int value)
++{
++	int portrait = c->h >= c->w;
++	int base = portrait ? KP_LAYOUT_NARROW_MIN_W : KP_LAYOUT_MIN_H;
++	int span = portrait ? c->w : c->h;
++	return (value * span + base / 2) / base;
++}
++
+ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources, int interactive)
+ {
+ 	const KpUiControl *name = NULL, *wire = NULL, *progress = NULL;
+ 	const KpUiControl *vitals[2], *details[8], *slots[15];
+ 	const uint8_t *work;
+ 	int status = ui->status.panel, nv = 0, nd = 0, ns = 0;
+-	const int gap = 5;
+-	int line = 21, end = area.y + area.h;
++	const int gap = hud_size(c, 5);
++	int line = hud_size(c, 21), end = area.y + area.h;
+ 	int portrait = c->h >= c->w;
+ 	int y = area.y, slots_y, rail, text_x, text_width, bottom = area.y;
+ 	if (!ui->hud.selection_count || status < 0 || area.w < 76 || area.h < 36) return bottom;
+@@ -351,10 +362,10 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources, in
+ 	}
+ 	/* The same area holds either a roster or the information for one unit. */
+ 	if (ui->hud.selection_count > 1 && ns) {
+-		int cols = phone_min(ns, phone_min(6, phone_max(3, area.w / 46)));
++		int cols = phone_min(ns, phone_min(6, phone_max(3, area.w / hud_size(c, 46))));
+ 		int rows = (ns + cols - 1) / cols;
+-		int title = area.h >= rows * 39 + 30 ? 28 : 0;
+-		int side = phone_min(56, phone_min((area.w + gap) / cols - gap, (area.h - title + gap) / rows - gap));
++		int title = area.h >= hud_size(c, rows * 39 + 30) ? hud_size(c, 31) : 0;
++		int side = phone_min(hud_size(c, 56), phone_min((area.w + gap) / cols - gap, (area.h - title + gap) / rows - gap));
+ 		if (title) {
+ 			char text[64];
+ 			const char *kind = kp_ui_party_buildings(ui) ? kp_ui_web_text(ui, "Buildings", "Здания") :
+@@ -370,37 +381,37 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources, in
+ 				kp_ui_unit_type_name(ui, slots[j]->slot.frame), kp_ui_party_buildings(ui));
+ 		}
+ 		bottom = y + rows * (side + gap) - gap;
+-		hud_shade(c, ui, area.x - 4, area.y - 3, phone_max(phone_min(area.w, 179), cols * (side + gap) - gap) + 8, bottom - area.y + 7);
++		hud_shade(c, ui, area.x - 4, area.y - 3, phone_max(phone_min(area.w, hud_size(c, 179)), cols * (side + gap) - gap) + 8, bottom - area.y + 7);
+ 		return bottom;
+ 	}
+ 	/* In portrait the wireframe shares the header with the name and vitals.
+ 	 * Below it, translated stats and the queue can use the full width. */
+-	int wire_w = wire && portrait ? phone_min(72, area.w / 4) : 0;
++	int wire_w = wire && portrait ? phone_min(hud_size(c, 72), area.w / 4) : 0;
+ 	int header_w = area.w - (wire_w ? wire_w + gap : 0);
+ 	if (name) {
+ 		/* Use the free space beside the counters on wide phones. This leaves
+ 		 * the full column for vitals and the upgrade/production icons. */
+ 		int title_w = phone_min(area.w, resources.x - area.x - 12);
+-		if (c->w > c->h && title_w >= 165) {
++		if (c->w > c->h && title_w >= hud_size(c, 165)) {
+ 			(void)phone_menu_label(name->text, area.x, resources.y, title_w, resources.h, 8, 0);
+ 		} else {
+-			(void)phone_menu_label(name->text, area.x, y, header_w, 30, 8, 0);
+-			y += 32;
++			(void)phone_menu_label(name->text, area.x, y, header_w, hud_size(c, 30), 8, 0);
++			y += hud_size(c, 32);
+ 		}
+ 	}
+-	rail = wire && !portrait ? phone_min(100, phone_max(76, area.w / 3)) : 0;
+-	int reserved = ns ? 47 : 0;
++	rail = wire && !portrait ? phone_min(hud_size(c, 100), phone_max(hud_size(c, 76), area.w / 3)) : 0;
++	int reserved = ns ? hud_size(c, 47) : 0;
+ 	int lines = nd + 2 * !!progress;
+ 	if (portrait && wire) {
+ 		lines += nv;
+-		reserved = ns ? (ns > 5 ? 81 : 46) : 3;
++		reserved = hud_size(c, ns ? (ns > 5 ? 81 : 46) : 3);
+ 	}
+-	line = phone_min(line, phone_max(14, (end - y - reserved) / phone_max(1, lines)));
++	line = phone_min(line, phone_max(hud_size(c, 14), (end - y - reserved) / phone_max(1, lines)));
+ 	text_x = area.x + (rail ? rail + gap : 0);
+ 	text_width = area.x + area.w - text_x;
+ 	if (wire && portrait) {
+ 		PhoneBox source = control_rect(wire);
+-		int wire_h = phone_min(wire_w, phone_max(40, y - area.y + nv * line));
++		int wire_h = phone_min(wire_w, phone_max(hud_size(c, 40), y - area.y + nv * line));
+ 		PhoneBox art = phone_fit(phone_box(area.x + area.w - wire_w, area.y, wire_w, wire_h), source.w, source.h);
+ 		hud_status_art(c, ui, status, wire, art, 0);
+ 		/* The colors of the shield, health and energy fields remain independent. */
+@@ -425,7 +436,7 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources, in
+ 		bottom = y;
+ 	} else if (wire) {
+ 		PhoneBox source = control_rect(wire);
+-		int wire_h = phone_max(28, phone_min(62, end - y - nv * line - (ns > 4 ? reserved : 0)));
++		int wire_h = phone_max(hud_size(c, 28), phone_min(hud_size(c, 62), end - y - nv * line - (ns > 4 ? reserved : 0)));
+ 		PhoneBox art = phone_fit(phone_box(area.x, y, rail, wire_h), source.w, source.h);
+ 		hud_status_art(c, ui, status, wire, art, 0);
+ 		bottom = y + wire_h;
+@@ -451,7 +462,7 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources, in
+ 	}
+ 	slots_y = y;
+ 	work = progress ? kp_ui_web_status_work(ui) : NULL;
+-	if (work && *work && nd == 1 && text_width >= 206) {
++	if (work && *work && nd == 1 && text_width >= hud_size(c, 206)) {
+ 		char activity[128];
+ 		snprintf(activity, sizeof activity, "%s: %s", (const char *)details[0]->text, (const char *)work);
+ 		(void)phone_menu_label((const uint8_t *)activity, text_x, slots_y, text_width, line, 20, 0);
+@@ -469,25 +480,25 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources, in
+ 	}
+ 	if (progress) {
+ 		char percent[10];
+-		const int label = phone_min(text_width / 3, 48);
++		const int label = phone_min(text_width / 3, hud_size(c, 48));
+ 		snprintf(percent, sizeof percent, "%u%%", (unsigned)phone_min(progress->wuser, 100));
+ 		if (text_width > label + gap + 10)
+-			hud_status_art(c, ui, status, progress, phone_box(text_x, slots_y + 4, text_width - label - gap, 13), 0);
++			hud_status_art(c, ui, status, progress, phone_box(text_x, slots_y + hud_size(c, 4), text_width - label - gap, hud_size(c, 13)), 0);
+ 		(void)phone_menu_label((const uint8_t *)percent, text_x + text_width - label, slots_y, label, line, 20, 0);
+ 		slots_y += line;
+ 	}
+ 	if (ns) {
+ 		int left = text_x, width = text_width;
+-		if (rail && (ns > 4 || width < ns * 40) && end - phone_max(slots_y, bottom) >= 39) {
++		if (rail && (ns > 4 || width < ns * hud_size(c, 40)) && end - phone_max(slots_y, bottom) >= hud_size(c, 39)) {
+ 			left = area.x;
+ 			width = area.w;
+ 			if (wire) slots_y = phone_max(slots_y, bottom);
+ 		}
+ 		slots_y += nd || progress || (left == area.x && wire) ? gap : 0;
+-		int columns = phone_min(ns, phone_max(1, (width + gap) / 42));
+-		if (ns <= 5 && width >= 32 * ns) columns = ns;
++		int columns = phone_min(ns, phone_max(1, (width + gap) / hud_size(c, 42)));
++		if (ns <= 5 && width >= hud_size(c, 32) * ns) columns = ns;
+ 		int rows = (ns + columns - 1) / columns;
+-		int side = phone_min(54, phone_min((width - (columns - 1) * gap) / columns,
++		int side = phone_min(hud_size(c, 54), phone_min((width - (columns - 1) * gap) / columns,
+ 			(area.y + area.h - slots_y - (rows - 1) * gap) / rows));
+ 		if (side > 0) bottom = phone_max(bottom, slots_y + rows * side + (rows - 1) * gap);
+ 		if (side > 0) for (int j = 0; j < ns; j++) {
+@@ -505,7 +516,7 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources, in
+ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
+ {
+ 	const KpUiControl *d, *items[8];
+-	int n = 0, slot, first;
++	int n = 0, digits[8], total = 0;
+ 	if (ui->hud.resources < 0) return;
+ 	d = &ui->controls[ui->hud.resources];
+ 	for (int i = d->child; i >= 0 && n < (int)(sizeof items / sizeof *items); i = ui->controls[i].next) {
+@@ -513,13 +524,26 @@ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
+ 		if ((k->flags & KP_UI_VISIBLE) && kp_ui_web_resource_label(ui, k, NULL)) items[n++] = k;
+ 	}
+ 	if (!n) return;
+-	slot = phone_min(area.w / n, 97);
+-	first = area.x + (area.w - slot * n) / 2;
++	/* Leave stable columns for normal counts. Allocate more of the row to
++	 * supply (10/18, 200/200) and large stockpiles before fitting the font. */
++	int gap = phone_min(hud_size(c, 5), area.w / n / 14);
++	int side = phone_min(area.w / n / 3, phone_min(area.h * 3 / 5, hud_size(c, 29)));
++	int room = area.w - n * (side + 3 * gap);
++	for (int j = 0; j < n; j++) {
++		const char *text = (const char *)items[n - j - 1]->text;
++		/* Supply includes two inline colour codes that occupy no space. */
++		int visible = 0;
++		for (const char *p = text; *p; p++) if (*p >= ' ') visible++;
++		digits[j] = phone_max(strchr(text, '/') ? 5 : 3, visible);
++		total += digits[j];
++	}
++	int x = area.x + gap, used = 0;
+ 	for (int j = 0; j < n; j++) {
+ 		const KpUiControl *k = items[n - j - 1];
+ 		KpUiSurface icon;
+-		int side = phone_min(phone_min(slot / 3, area.h * 3 / 5), 29), x = first + j * slot;
+-		int label_x = x + side + 4;
++		int label_x = x + side + gap;
++		int label_w = room * (used + digits[j]) / total - room * used / total;
++		used += digits[j];
+ 		if (kp_ui_web_resource_icon(ui, k, &icon)) {
+ 			PhoneBox art = phone_box(x, area.y + (area.h - side) / 2, side, side);
+ 			PhoneBox fit = phone_fit(art, icon.w, icon.h);
+@@ -527,8 +551,9 @@ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
+ 			phone_art(&c->canvas, "game\\icons.grp", (uint8_t)k->wuser, fit, 1, 0, 0, 0, 0);
+ 			phone_resource_icon((uint8_t)k->wuser, icon.pixels, icon.w, icon.h, ui->effects.palette);
+ 		}
+-		(void)phone_menu_label(k->text, label_x, area.y, slot - side - 5, area.h,
++		(void)phone_menu_label(k->text, label_x, area.y, label_w, area.h,
+ 			kp_ui_web_resource_label(ui, k, NULL) + 5, 0);
++		x = label_x + label_w + 2 * gap;
+ 	}
+ 	/* The original countdown and other standalone status cells keep their pixels. */
+ 	for (int i = d->child; i >= 0; i = ui->controls[i].next) {
+@@ -673,11 +698,15 @@ static void hud_leaderboard(KpCanvas *c, KpUi *ui, PhoneBox mini)
+ 
+ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int count, PhoneBox bounds)
+ {
+-	int gap = 7, landscape = c->w > c->h, short_side = phone_min(c->w, c->h);
+-	int button = phone_max(58, phone_min(98, short_side * 16 / 100));
+-	int map = phone_max(118, phone_min(196, landscape ? bounds.h * 35 / 100 : bounds.w * 31 / 100));
+-	int menu_width = phone_min(116, phone_max(85, bounds.w / 5)), row = 55, mid;
+-	PhoneBox safe = phone_box(bounds.x + 11, bounds.y + 6, bounds.w - 22, bounds.h - 17);
++	int gap = hud_size(c, 7), landscape = c->w > c->h;
++	int button = hud_size(c, landscape ? 76 : 80);
++	int map = phone_max(hud_size(c, 118), phone_min(hud_size(c, 196),
++		landscape ? bounds.h * 35 / 100 : bounds.w * 31 / 100));
++	int menu_width = phone_min(hud_size(c, 116), phone_max(hud_size(c, 85), bounds.w / 5));
++	int row = hud_size(c, 55), mid;
++	int margin = hud_size(c, 11), top_margin = hud_size(c, 6);
++	PhoneBox safe = phone_box(bounds.x + margin, bounds.y + top_margin,
++		bounds.w - 2 * margin, bounds.h - margin - top_margin);
+ 	PhoneBox menu, mini, face, unit, resource, groups;
+ 	int x, y, face_w, unit_width, resource_right, resource_w, messages_y;
+ 	PhoneBox messages;
+@@ -691,29 +720,29 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ 			mini = phone_box(safe.x + safe.w - fit.w, mini.y, fit.w, fit.h);
+ 		}
+ 	}
+-	menu = phone_box(mini.x + (landscape ? -gap - menu_width : mini.w - menu_width), safe.y, menu_width, row);
++	menu = phone_box(mini.x + (landscape ? -gap - menu_width : (mini.w - menu_width) / 2), safe.y, menu_width, row);
+ 	mid = safe.x + safe.w / 2;
+-	resource_right = menu.x - gap;
+-	resource_w = phone_min(320, landscape ? safe.w * 42 / 100 : resource_right - safe.x);
++	resource_right = (landscape ? menu.x : mini.x) - gap;
++	resource_w = landscape ? phone_min(hud_size(c, 340), safe.w * 42 / 100) : resource_right - safe.x;
+ 	resource = phone_box(landscape ? phone_max(safe.x, phone_min(mid - resource_w / 2, resource_right - resource_w)) :
+ 		safe.x, safe.y, resource_w, row);
+-	int grid = phone_min(mini.w, 166);
++	int grid = mini.w;
+ 	int grid_y = mini.y + mini.h + gap;
+ 	int grid_h = phone_min(grid, safe.y + safe.h - button - 2 * gap - grid_y);
+ 	groups = phone_box(mini.x + (mini.w - grid) / 2, grid_y, grid, grid_h);
+ 	/* Keep the monitor anchored even as the selection or queue changes. */
+ 	face_w = landscape ? phone_min(menu_width, map - row - gap) :
+-		phone_min(96, phone_max(66, map * 54 / 100));
++		phone_min(hud_size(c, 96), phone_max(hud_size(c, 66), map * 54 / 100));
+ 	if (landscape)
+ 		face = phone_box(menu.x + (menu.w - face_w) / 2, safe.y + row + gap, face_w, face_w);
+ 	else
+-		face = phone_box(groups.x - gap - face_w, groups.y + 5, face_w, face_w);
++		face = phone_box(groups.x - gap - face_w, groups.y + hud_size(c, 5), face_w, face_w);
+ 	int has_face = ui->portrait.control >= 0 && (ui->controls[ui->portrait.control].flags & KP_UI_VISIBLE);
+ 	int limit = (landscape ? menu.x : mini.x) - safe.x - gap;
+-	unit_width = phone_min(landscape ? 338 : 320, limit);
++	unit_width = landscape ? phone_min(hud_size(c, 338), limit) : limit;
+ 	int unit_room = safe.h - row - 3 * button - 4 * gap;
+-	if (!landscape) unit_room = phone_min(unit_room, phone_max(154, mini.h));
+-	unit = phone_box(safe.x, safe.y + row + gap, unit_width, phone_min(320, unit_room));
++	if (!landscape) unit_room = phone_min(unit_room, phone_max(hud_size(c, 154), mini.h));
++	unit = phone_box(safe.x, safe.y + row + gap, unit_width, phone_min(hud_size(c, 320), unit_room));
+ 	messages_y = safe.y + safe.h - 3 * button - 2 * gap - 9;
+ 	if (kp_scalar(ui->game, KP_PLACEMENT_ACTIVE) == 1) messages_y = safe.y + safe.h - 61;
+ 	if (landscape) {

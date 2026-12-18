@@ -68,6 +68,7 @@ export function createGameMenu(canvas) {
   let tooltipVisible, tooltipKey, tooltipBox;
   let previousCount = 0;
   const labelFrames = [];
+  const counters = [];
   let russian = false;
   const scrollPositions = new Map();
   const resources = new Map();
@@ -86,6 +87,12 @@ export function createGameMenu(canvas) {
       }
     }
     return Math.max(1, Math.min(size, Math.floor((width - padding) / Math.max(unitWidth, 1))));
+  }
+
+  function setLabelSize(node, size) {
+    if (node.dataset.size === String(size)) return;
+    node.style.fontSize = `${size}px`;
+    node.dataset.size = size;
   }
 
   function showCosts(row, data) {
@@ -192,6 +199,7 @@ export function createGameMenu(canvas) {
       width = w;
       height = h;
       count = 0;
+      counters.length = 0;
       active = false;
       tooltipVisible = false;
       randomMap.reset();
@@ -243,6 +251,9 @@ export function createGameMenu(canvas) {
         labelFrames.push(frame);
       }
       const { node } = frame;
+      const kind = labelStyles[style];
+      const counter = kind.startsWith('hud resource');
+      if (counter) counters.push(frame);
       const sameText = frame.text === text && frame.style === style && !node.hidden;
       if (!sameText || scroll < frame.scroll) frame.reading = false;
       if (sameText && frame.x === x && frame.y === y && frame.w === w && frame.h === h &&
@@ -255,7 +266,6 @@ export function createGameMenu(canvas) {
       Object.assign(frame, {text, style, x, y, w, h, width, height, viewWidth, viewHeight, scroll});
       if (node.hidden) node.hidden = false;
       text = plainText(text);
-      const kind = labelStyles[style];
       const buttonLabel = buttonLabelStyles.has(style);
       if (buttonLabel) text = text.replace(/\s+/g, ' ');
       const panelWidth = (viewWidth || canvas.clientWidth) * w / width;
@@ -295,8 +305,9 @@ export function createGameMenu(canvas) {
       let size = Math.max(14, Math.min(25, Math.round(cssHeight * 0.45)));
       if (kind === 'hud unit') {
         size = Math.max(10, fitLabel(text, panelWidth, 18, 3));
-      } else if (kind.startsWith('hud resource')) {
-        size = Math.max(10, fitLabel(text.replace(/\d/g, '0'), panelWidth, 19, 3));
+      } else if (counter) {
+        frame.maxSize = fitLabel(text.replace(/\d/g, '0'), panelWidth, 19, 2);
+        return;
       } else if (kind.startsWith('hud metadata')) {
         size = Math.max(9, Math.min(14, Math.floor(cssHeight)));
         size = fitLabel(text.replace(/\d/g, '0'), panelWidth, size, 3);
@@ -317,10 +328,7 @@ export function createGameMenu(canvas) {
       } else if (kind === 'pause-close') {
         size = Math.round(cssHeight * 0.68);
       }
-      if (node.dataset.size !== String(size)) {
-        node.style.fontSize = `${size}px`;
-        node.dataset.size = size;
-      }
+      setLabelSize(node, size);
     },
     missions(expansion, race, x, y, w, h, backHeight) {
       active = true;
@@ -353,6 +361,11 @@ export function createGameMenu(canvas) {
       list.scrollTop = scrollPositions.get(campaign) || 0;
     },
     finish() {
+      // The HUD submits all counters together. Include unchanged labels when
+      // a single value grows, shrinks, or turns into a supply warning.
+      let size = 19;
+      for (const counter of counters) size = Math.min(size, counter.maxSize);
+      for (const counter of counters) setLabelSize(counter.node, size);
       if (tooltip.hidden === tooltipVisible) tooltip.hidden = !tooltipVisible;
       groups.finish();
       randomMap.finish();
