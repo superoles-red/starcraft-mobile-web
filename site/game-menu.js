@@ -1,3 +1,4 @@
+import { createGroups } from './game-groups.js';
 import { createRandomMap } from './game-map.js';
 
 const races = ['Zerg', 'Terran', 'Protoss'];
@@ -132,6 +133,7 @@ export function createGameMenu(canvas) {
     }
   };
 
+  const groups = createGroups(layer, place, plainText, element);
   const randomMap = createRandomMap(layer, place, plainText);
 
   const resize = new ResizeObserver(() => {
@@ -143,6 +145,7 @@ export function createGameMenu(canvas) {
   resize.observe(canvas);
 
   return {
+    groups,
     randomMap,
     setLanguage(locale) {
       russian = locale === 'ruRU';
@@ -152,6 +155,7 @@ export function createGameMenu(canvas) {
       back.setAttribute('aria-label', russian ? 'Назад' : 'Back');
       placeBuilding.textContent = russian ? 'Построить' : 'Place';
       cancelBuilding.textContent = russian ? 'Отмена' : 'Cancel';
+      groups.setLanguage(russian);
       randomMap.setLanguage(russian);
     },
     purchase(text, costs, cancel) {
@@ -260,7 +264,11 @@ export function createGameMenu(canvas) {
       const shieldAndHealth = kind.startsWith('hud metadata') && /^\d+\/\d+ \d+\/\d+$/.test(text);
       if (shieldAndHealth) text = text.replace(' ', '\u2009·\u2009');
       if (kind === 'hud log') text = text.split('\n').map(line => line.trim()).filter(Boolean).join('\n');
-      if (episode) {
+      const stat = kind === 'hud detail' && text.match(/^(.+?):\s*(\d+)$/);
+      node.toggleAttribute('data-stat', Boolean(stat));
+      if (stat) {
+        node.replaceChildren(stat[1], element('strong', '', stat[2]));
+      } else if (episode) {
         node.replaceChildren(episode[1], element('small', 'game-episode', episode[2]));
       } else if (node.textContent !== text || node.childElementCount) {
         node.textContent = text;
@@ -291,9 +299,9 @@ export function createGameMenu(canvas) {
         size = Math.max(10, fitLabel(text.replace(/\d/g, '0'), panelWidth, 19, 3));
       } else if (kind.startsWith('hud metadata')) {
         size = Math.max(9, Math.min(14, Math.floor(cssHeight)));
-        if (shieldAndHealth) size = Math.max(9, fitLabel(text.replace(/\d/g, '0'), panelWidth, size, 0));
+        size = fitLabel(text.replace(/\d/g, '0'), panelWidth, size, 3);
       } else if (kind === 'hud detail') {
-        size = Math.max(10, fitLabel(text.replace(/\d/g, '0'), panelWidth, Math.min(14, Math.floor(cssHeight)), 1));
+        size = fitLabel(text.replace(/\d/g, '0'), panelWidth, Math.min(14, Math.floor(cssHeight)), stat ? 7 : 3);
       } else if (kind === 'hud menu') {
         size = Math.max(12, Math.min(17, Math.round(cssHeight * 0.54)));
       } else if (kind === 'setting speed') {
@@ -346,6 +354,7 @@ export function createGameMenu(canvas) {
     },
     finish() {
       if (tooltip.hidden === tooltipVisible) tooltip.hidden = !tooltipVisible;
+      groups.finish();
       randomMap.finish();
       for (let i = count; i < previousCount; i++) labelFrames[i].node.hidden = true;
       previousCount = count;
@@ -357,6 +366,7 @@ export function createGameMenu(canvas) {
       if (panel.hidden === active) panel.hidden = back.hidden = !active;
     },
     suspend() {
+      groups.finish();
       if (purchaseDialog.open) purchaseDialog.close();
       purchaseAction = 0;
       layer.hidden = true;

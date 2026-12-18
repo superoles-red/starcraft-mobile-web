@@ -35,6 +35,9 @@ function cleanProgress(value) {
     bonusCompleted: cleanList(value?.bonusCompleted, isBonusKey),
     bonusUnlocked: cleanList(value?.bonusUnlocked, isBonusKey),
   };
+  if (mission(value?.nextMission) && progress.unlocked.includes(value.nextMission))
+    progress.nextMission = value.nextMission;
+  else if (value?.nextMission === null) progress.nextMission = null;
   const slot = value?.save;
   if (typeof slot?.id === 'string' && missionPattern.test(slot.id)) {
     progress.save = {id: slot.id};
@@ -86,9 +89,36 @@ export function recoverImportedProgress(fs, current) {
   return {...cleanProgress(record.progress), importId: record.id};
 }
 
+// Older releases only recorded the unlock, never a destination for Continue.
+// A legacy save of the completed mission may also be a deliberate replay.
+// Offer both paths in that case, without altering the file. An explicit null
+// means this version already recorded a regular save or an episode ending.
+export function campaignDestination(progress) {
+  const target = progress.nextMission;
+  if (target !== undefined)
+    return missionPattern.test(target) && progress.unlocked.includes(target) ? target : '';
+  const last = progress.completed.at(-1);
+  if (typeof last !== 'string' || (progress.save && progress.save.id !== last)) return '';
+  const episode = last.split('/')[0];
+  if (!episode) return '';
+  const open = progress.unlocked.filter(id => missionPattern.test(id) && id.startsWith(episode + '/') &&
+    !progress.completed.includes(id));
+  return open.length === 1 ? open[0] : '';
+}
+
+export function campaignVictory(progress, id, next) {
+  if (!progress.completed.includes(id)) progress.completed.push(id);
+  progress.nextMission = null;
+  if (missionPattern.test(next) && next !== id) {
+    if (!progress.unlocked.includes(next)) progress.unlocked.push(next);
+    progress.nextMission = next;
+  }
+}
+
 export function saveDetails(fs, progress) {
+  const nextMission = campaignDestination(progress);
   const save = progress.save;
-  if (!save) return {saveTitle: '', saveTitleRussian: '', saveTime: '', saveMission: ''};
+  if (!save) return {nextMission, saveTitle: '', saveTitleRussian: '', saveTime: '', saveMission: ''};
   const mission = missionPattern.exec(save.id || '');
   const campaign = save.id?.startsWith('exp') ? 'Brood War' : 'StarCraft';
   const [folder, file] = isBonusKey(save.bonus) ? save.bonus.split('/') : [];
@@ -100,6 +130,7 @@ export function saveDetails(fs, progress) {
     day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
   }).format(timestamp) : '';
   return {
+    nextMission,
     saveTitle: (title || 'Saved Game').normalize('NFKD').replace(/[^ -~]/g, '').slice(0, 65),
     saveTitleRussian: folder ? bonusFolderTitle(folder, true) + '\n' + bonusTitle(file, true) :
       russianMap(save.filename || save.mapName || '')?.[0] || '',

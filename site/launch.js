@@ -2,7 +2,7 @@ import { openShareBuild } from './share-build.mjs';
 import { createGameMenu } from './game-menu.js';
 import { exportGameZip, getLibrary, importLibrary } from './local-library.js';
 import { bonusKey, bonusOpen } from './bonus-campaigns.js';
-import { applyGameUpdate, createGameFiles, missionPattern, recoverImportedProgress, saveDetails, saveIdentity } from './game-files.js';
+import { applyGameUpdate, createGameFiles, campaignVictory, missionPattern, recoverImportedProgress, saveDetails, saveIdentity } from './game-files.js';
 
 const launcher = document.getElementById('launcher');
 const canvas = document.getElementById('canvas');
@@ -383,7 +383,8 @@ async function launch(mission = '') {
       }
       if (type === 'briefing' || type === 'playing' || type === 'loaded') atMenu = false;
       if (type === 'playing' || type === 'loaded') activeGame = currentChoice(name, maps);
-      if (type === 'saved' && activeGame) {
+      if (type === 'saved' && activeGame && (!activeGame.id || activeGame.id === name)) {
+        progress.nextMission = null;
         progress.save = {...activeGame, savedAt: Date.now()};
         config.hasSave = true;
         Object.assign(config, saveDetails(window.Module.FS, progress));
@@ -395,12 +396,9 @@ async function launch(mission = '') {
         if (saved && activeGame && (activeGame.id ? activeGame.id === saved.id : activeGame.mapName === saved.mapName)) {
           delete progress.save;
           config.hasSave = false;
-          Object.assign(config, saveDetails(window.Module.FS, progress));
         }
-        if (activeGame?.id && value === 3) {
-          if (!progress.completed.includes(activeGame.id)) progress.completed.push(activeGame.id);
-          if (extra && !progress.unlocked.includes(extra)) progress.unlocked.push(extra);
-        }
+        if (activeGame?.id && value === 3) campaignVictory(progress, activeGame.id, extra);
+        Object.assign(config, saveDetails(window.Module.FS, progress));
         if (activeGame?.bonus && value === 3) {
           const [folder] = activeGame.bonus.split('/');
           const nextFile = extra?.replaceAll('\\', '/').split('/').at(-1)?.toLowerCase();

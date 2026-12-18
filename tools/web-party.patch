@@ -1,0 +1,1102 @@
+diff --git a/native/kp_app/kp_flow.c b/native/kp_app/kp_flow.c
+index 5e6fe6b..41347d6 100644
+--- a/native/kp_app/kp_flow.c
++++ b/native/kp_app/kp_flow.c
+@@ -154,23 +154,11 @@ EM_JS(void, launcher_string, (const char *key, char *out, int size), {
+ 	stringToUTF8(text, out, size);
+ })
+ 
+-static void launcher_save_details(KpFlow *f)
++static uint16_t launcher_caption(KpFlow *f, const char *mission, char *caption, size_t capacity)
+ {
+ 	const KpCampaign *campaign = &f->data->campaign;
+ 	KpUi *ui = f->ui;
+-	char mission[64];
+-	launcher_string("saveTitle", ui->launcher_save_caption, sizeof ui->launcher_save_caption);
+-	if (kp_ui_web_russian(ui)) {
+-		char title[sizeof ui->launcher_save_caption];
+-		launcher_string("saveTitleRussian", title, sizeof title);
+-		if (title[0]) snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s", title);
+-	}
+-	launcher_string("saveTime", ui->launcher_save_time, sizeof ui->launcher_save_time);
+-	launcher_string("saveMission", mission, sizeof mission);
+-	if (!ui->launcher_save_caption[0]) {
+-		snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s", kp_ui_web_text(ui, "Last saved game", "Последнее сохранение"));
+-	}
+-	if (!mission[0]) return;
++	if (!mission[0]) return 0;
+ 	for (int i = 0; i < campaign->table_count; i++) {
+ 		const KpCampaignTable *table = &campaign->tables[i];
+ 		for (int j = 0; j < table->count; j++) {
+@@ -192,11 +180,37 @@ static void launcher_save_details(KpFlow *f)
+ 				n += bytes;
+ 			}
+ 			title[n] = 0;
+-			if (n) snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s\n%s",
++			if (n) snprintf(caption, capacity, "%s\n%s",
+ 				table->expansion ? "Brood War" : "StarCraft", title);
+-			return;
++			return row->mission;
+ 		}
+ 	}
++	return 0;
++}
++
++static void launcher_save_details(KpFlow *f)
++{
++	KpUi *ui = f->ui;
++	char mission[64];
++	ui->launcher_next = ui->launcher_open_next = 0;
++	launcher_string("nextMission", mission, sizeof mission);
++	if (mission[0] && launcher_known(mission)) {
++		snprintf(ui->launcher_next_caption, sizeof ui->launcher_next_caption, "%s", mission);
++		ui->launcher_next = launcher_caption(f, mission, ui->launcher_next_caption, sizeof ui->launcher_next_caption);
++	}
++	if (!ui->slot_available) return;
++	launcher_string("saveTitle", ui->launcher_save_caption, sizeof ui->launcher_save_caption);
++	if (kp_ui_web_russian(ui)) {
++		char title[sizeof ui->launcher_save_caption];
++		launcher_string("saveTitleRussian", title, sizeof title);
++		if (title[0]) snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s", title);
++	}
++	launcher_string("saveTime", ui->launcher_save_time, sizeof ui->launcher_save_time);
++	launcher_string("saveMission", mission, sizeof mission);
++	if (!ui->launcher_save_caption[0]) {
++		snprintf(ui->launcher_save_caption, sizeof ui->launcher_save_caption, "%s", kp_ui_web_text(ui, "Last saved game", "Последнее сохранение"));
++	}
++	(void)launcher_caption(f, mission, ui->launcher_save_caption, sizeof ui->launcher_save_caption);
+ }
+ 
+ EM_JS(int, launcher_take_notice, (char *out, int size), {
+@@ -2540,6 +2554,9 @@ static int seat_consoles(KpFlow *f, int from_save, char *err, size_t err_size);
+ 
+ static int start_hud(KpFlow *f, int from_save, char *err, size_t err_size)
+ {
++#ifdef __EMSCRIPTEN__
++	if (f->launcher) f->ui->map_zoom = f->map_zoom = kp_flow_map_scale(f);
++#endif
+ 	f->fatal_held = 0; /* the new console has no fatal dialog */
+ 	if (!f->glue_on) { /* without the glue each game's console has an interface of its own */
+ 		KpUi *ui = game_interface(f, err, err_size);
+@@ -2988,6 +3005,11 @@ static int save_game_to(KpFlow *f, const char *path, int campaign, const char *f
+ 	 * trigger waits as a save's milliseconds left */
+ 	kp_save_pres_set(&pres, "camera_x", f->cam_x);
+ 	kp_save_pres_set(&pres, "camera_y", f->cam_y);
++	if (f->hud_on && f->ui->single_slot) {
++		kp_save_pres_set(&pres, "view_w", f->ui->view_w);
++		kp_save_pres_set(&pres, "view_h", f->ui->view_h);
++		kp_save_pres_set(&pres, "zoom_milli", (int64_t)llround(kp_flow_map_scale(f) * 1000));
++	}
+ 	if (f->hud_on) {
+ 		if (kp_ui_pending_releases(f->ui, &portrait_ms, &camera)) kp_save_pres_set(&pres, "portrait_ms", portrait_ms);
+ 		if (camera) kp_save_pres_set(&pres, "camera_ms", 0);
+@@ -3158,14 +3180,26 @@ static int load_game_bytes(KpFlow *f, uint8_t *bytes, size_t size, int campaign,
+ 	}
+ 	f->has_next = 0;
+ 	if (f->hud_on) {
+-		int64_t x = kp_save_pres_get(&pres, "camera_x", -1), y = kp_save_pres_get(&pres, "camera_y", -1);
++		int64_t x = kp_save_pres_get(&pres, "camera_x", INT64_MIN), y = kp_save_pres_get(&pres, "camera_y", INT64_MIN);
+ 		int64_t portrait_ms = kp_save_pres_get(&pres, "portrait_ms", -1);
+ 		kp_ui_game_loaded(f->ui);
+ 		/* the waits the saved game's interface would have ended (the game keeps them waiting) */
+ 		kp_ui_restore_releases(f->ui, portrait_ms >= 0, portrait_ms >= 0 ? (uint32_t)portrait_ms : 0,
+ 			kp_save_pres_get(&pres, "camera_ms", -1) >= 0);
+ 		/* the saved view from this frame on (a save without one keeps the view shown) */
+-		if (x >= 0 && y >= 0) {
++		/* The touch camera can pan past the edge. Restore its centre even if
++		 * the phone was turned or the selection is near the map boundary. */
++		if (x >= -320 && x <= INT32_MAX && y >= -320 && y <= INT32_MAX) {
++			if (f->ui->single_slot) {
++				int64_t zoom = kp_save_pres_get(&pres, "zoom_milli", 1000);
++				int64_t w = kp_save_pres_get(&pres, "view_w", 0), h = kp_save_pres_get(&pres, "view_h", 0);
++				f->ui->map_zoom = f->map_zoom = zoom >= 1000 && zoom <= 1500 ? (double)zoom / 1000.0 : 1;
++				kp_ui_set_view(f->ui, kp_flow_map_span(f, f->world_w), kp_flow_map_span(f, f->world_h));
++				if (w > 0 && w <= 16384 && h > 0 && h <= 16384) {
++					x += (w - f->ui->view_w) / 2;
++					y += (h - f->ui->view_h) / 2;
++				}
++			}
+ 			kp_hud_place_camera(&f->hud, &x, &y);
+ 			f->cam_x = x;
+ 			f->cam_y = y;
+@@ -3812,7 +3846,11 @@ static void custom_next(KpFlow *f)
+ static void score_next(KpFlow *f)
+ {
+ #ifdef __EMSCRIPTEN__
+-	if (f->launcher) { leave_glue_game(f, KP_GLUE_MAIN); return; }
++	/* Only a campaign win advances. Keep the native run, carry and intervening cinematics. */
++	if (f->launcher && !(f->has_next && f->after_result == RESULT_VICTORY && f->ui->score.result == KP_UI_SCORE_OK)) {
++		leave_glue_game(f, KP_GLUE_MAIN);
++		return;
++	}
+ #endif
+ 	if (f->net_game) {
+ 		/* RunScoreScreen 0x461940 in multiplayer: OK goes back by the provider (SetGlueStateFromProvider 0x457e50),
+@@ -4223,7 +4261,15 @@ static void glue_frame(KpFlow *f)
+ 		char why[256] = "no such save";
+ #ifdef __EMSCRIPTEN__
+ 		if (f->launcher) {
+-			if (kp_flow_load_saved(f, WEB_SLOT, why, sizeof why) != 0) launcher_end(f, why);
++			if (f->ui->launcher_open_next && f->ui->launcher_next) {
++				KpCampaignRun run;
++				const KpCampaign *c = &f->data->campaign;
++				if (kp_campaign_run_of_mission(c, f->ui->launcher_next, &run)) {
++					const KpCampaignRow *row = kp_campaign_row(c, run.row);
++					f->ui->menus.expansion = run.expansion;
++					start_glue_game(f, run.mission, row->race == 0 ? 8 : row->race == 1 ? 7 : 9);
++				} else leave_glue_game(f, KP_GLUE_MAIN);
++			} else if (kp_flow_load_saved(f, WEB_SLOT, why, sizeof why) != 0) launcher_end(f, why);
+ 			break;
+ 		}
+ #endif
+@@ -4475,7 +4521,7 @@ void kp_flow_frame(KpFlow *f)
+ 		f->ui->launcher_panel = KP_UI_LAUNCHER_HOME;
+ 		f->ui->launcher_bonus = 0;
+ 		f->ui->slot_available = launcher_option("hasSave") && file_there("/prefs/launcher.kpsave");
+-		if (f->ui->slot_available) launcher_save_details(f);
++		launcher_save_details(f);
+ 		launcher_history(f);
+ 		kp_glue_menus(&f->glue, KP_GLUE_MAIN);
+ 		launcher_event("menu", "", 0, f->flags->locale);
+@@ -5003,7 +5049,7 @@ int kp_flow_init(KpFlow *f, char *err, size_t err_size)
+ 		if (launcher_option("resume")) return kp_flow_load_saved(f, WEB_SLOT, err, err_size);
+ 		if (launcher_option("nativeMenu") && !f->flags->mission[0] && !f->flags->map[0]) {
+ 			f->ui->slot_available = launcher_option("hasSave") && file_there("/prefs/launcher.kpsave");
+-			if (f->ui->slot_available) launcher_save_details(f);
++			launcher_save_details(f);
+ 			f->ui->maps_available = launcher_option("hasMaps") != 0;
+ 			f->ui->launcher_bonus_available = launcher_option("hasBonus") != 0;
+ 			f->ui->map_shuffle = (uint32_t)launcher_shuffle();
+diff --git a/native/kp_app/kp_touch.c b/native/kp_app/kp_touch.c
+index 0133256..b0fab77 100644
+--- a/native/kp_app/kp_touch.c
++++ b/native/kp_app/kp_touch.c
+@@ -185,6 +185,8 @@ static void down(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 				t->map_pending = 0;
+ 			}
+ 		}
++		t->hold_subject = t->kind == KP_TOUCH_AIM || t->placing ? 0 :
++			t->host.map_hit(t->host.ud, (int32_t)floor(x), (int32_t)floor(y), 7 * t->px_per_dp);
+ 		t->state = KP_TOUCH_PRESS_VIEW;
+ 		return;
+ 	}
+@@ -243,6 +245,8 @@ static void move(KpTouch *t, int64_t id, double x, double y, uint32_t now_ms)
+ 			if (t->kind != KP_TOUCH_AIM && !t->placing && (t->box_armed ||
+ 				map_pair_at(t, t->start_x, t->start_y, t->start_ms, 84))) {
+ 				t->state = KP_TOUCH_BOX;
++				/* The first tap may already have deselected or isolated a unit. */
++				if (t->map_pending && t->map_committed) map_tap(t, KP_TOUCH_TAP_RESTORE, x, y, 0);
+ 				t->map_pending = t->box_armed = 0;
+ 				mouse(t, KP_UI_MOUSE_MOVE, t->start_x, t->start_y);
+ 				mouse(t, KP_UI_LEFT_DOWN, t->start_x, t->start_y);
+@@ -419,6 +423,15 @@ void kp_touch_frame(KpTouch *t, uint32_t now_ms)
+ 		button(t, KP_TOUCH_BUTTON_LONG, t->start_x, t->start_y);
+ 		return;
+ 	}
++	if (t->host.map_tap && t->state == KP_TOUCH_PRESS_VIEW && t->hold_subject &&
++		now_ms - t->start_ms >= 550) {
++		int subject = t->hold_subject;
++		t->hold_subject = 0;
++		if (map_tap(t, KP_TOUCH_TAP_DROP, t->start_x, t->start_y, subject)) {
++			t->state = KP_TOUCH_SPENT;
++			t->map_pending = t->box_armed = 0;
++		}
++	}
+ 	if (t->host.map_tap || t->state != KP_TOUCH_PRESS_VIEW || now_ms - t->start_ms < KP_TOUCH_LONG_MS) return;
+ 	/* the long press: the other one of the tap's two (an order where a tap selects, a selection where it orders) */
+ 	kind = t->host.target(t->host.ud, (int32_t)floor(t->start_x), (int32_t)floor(t->start_y));
+diff --git a/native/kp_app/kp_touch.h b/native/kp_app/kp_touch.h
+index d56f36f..5a8f6c7 100644
+--- a/native/kp_app/kp_touch.h
++++ b/native/kp_app/kp_touch.h
+@@ -41,7 +41,7 @@ enum { KP_TOUCH_PANEL, KP_TOUCH_SELECT, KP_TOUCH_ORDER, KP_TOUCH_AIM, KP_TOUCH_B
+ 
+ /* A host button's moments: pressed at the touch, tapped at a lift (the host tells whether the lift is on it), held
+  * long (at the long press's time), let go (after a long press, or a cancel). */
+-enum { KP_TOUCH_TAP_REMEMBER, KP_TOUCH_TAP_SELECT, KP_TOUCH_TAP_DOUBLE, KP_TOUCH_TAP_PREVIEW };
++enum { KP_TOUCH_TAP_REMEMBER, KP_TOUCH_TAP_SELECT, KP_TOUCH_TAP_DOUBLE, KP_TOUCH_TAP_PREVIEW, KP_TOUCH_TAP_RESTORE, KP_TOUCH_TAP_DROP };
+ 
+ enum { KP_TOUCH_BUTTON_PRESS, KP_TOUCH_BUTTON_TAP, KP_TOUCH_BUTTON_LONG, KP_TOUCH_BUTTON_END };
+ 
+@@ -119,7 +119,7 @@ typedef struct {
+ 	/* a list's drag: its row height, the finger's y its rows count from */
+ 	double row_h, scroll_y;
+ 	/* Mobile map input: deferred selection, the second tap's box and swipe inertia. */
+-	int map_subject, map_pending, map_committed, map_pair, box_armed;
++	int hold_subject, map_subject, map_pending, map_committed, map_pair, box_armed;
+ 	double tap_x, tap_y, pan_x, pan_y, velocity_x, velocity_y;
+ 	uint32_t tap_ms, pan_ms;
+ 	KpTouchMotion motion[32];
+diff --git a/native/kp_app/sdl/kp_app_input.c b/native/kp_app/sdl/kp_app_input.c
+index fe937ba..bcfb610 100644
+--- a/native/kp_app/sdl/kp_app_input.c
++++ b/native/kp_app/sdl/kp_app_input.c
+@@ -7,6 +7,9 @@
+ #include "kp_app.h"
+ #ifdef __EMSCRIPTEN__
+ #include <emscripten.h>
++EM_JS(int, take_party_action, (void), {
++	return Module.kpLauncher?.menuUI?.groups?.take() || 0;
++})
+ EM_JS(int, take_mission_action, (void), {
+ 	return Module.kpLauncher?.menuUI?.takeAction() || 0;
+ })
+@@ -105,7 +108,7 @@ void kp_input_window_point(const KpApp *a, int32_t lx, int32_t ly, float *wx, fl
+  * gives the interface the host's camera again). */
+ typedef struct {
+ 	KpApp *a;
+-	enum { CONSOLE_KEY, CONSOLE_TEXT, CONSOLE_MOUSE, CONSOLE_TARGET, CONSOLE_PAD, CONSOLE_WHEEL } kind;
++	enum { CONSOLE_KEY, CONSOLE_TEXT, CONSOLE_MOUSE, CONSOLE_TARGET, CONSOLE_PAD, CONSOLE_WHEEL, CONSOLE_PARTY } kind;
+ 	int down, repeat, event; /* CONSOLE_WHEEL: event is its rows */
+ 	uint16_t vk;
+ 	const char *text;
+@@ -122,6 +125,9 @@ static void console_input(void *ud)
+ 	case CONSOLE_KEY: kp_hud_key(a->flow.ui, in->down, in->vk, in->repeat); break;
+ 	case CONSOLE_TEXT: kp_hud_text_key(a->flow.ui, in->text, a->text_vk); break;
+ 	case CONSOLE_TARGET: in->target = kp_hud_touch_target(&a->flow.hud, in->lx, in->ly, a->flow.cam_x, a->flow.cam_y); return;
++#ifdef __EMSCRIPTEN__
++	case CONSOLE_PARTY: kp_ui_party_action(a->flow.ui, in->event); break;
++#endif
+ 	case CONSOLE_PAD: kp_hud_pad_button(&a->flow.hud, in->event, in->lx, in->ly); break;
+ 	case CONSOLE_WHEEL: kp_hud_wheel(&a->flow.hud, in->event, in->lx, in->ly); break;
+ 	default: kp_hud_input(&a->flow.hud, in->event, in->lx, in->ly, a->flow.cam_x, a->flow.cam_y); break;
+@@ -367,6 +373,8 @@ static int mobile_tap(void *ud, int action, int32_t x, int32_t y, int subject)
+ 	case KP_TOUCH_TAP_REMEMBER: kp_ui_map_touch_remember(ui); break;
+ 	case KP_TOUCH_TAP_SELECT: kp_ui_map_touch_select(ui, subject); break;
+ 	case KP_TOUCH_TAP_DOUBLE: return kp_ui_map_touch_double(ui, x, y, subject);
++	case KP_TOUCH_TAP_RESTORE: kp_ui_party_restore(ui); break;
++	case KP_TOUCH_TAP_DROP: return kp_ui_party_drop(ui, subject);
+ 	default: break;
+ 	}
+ 	return 0;
+@@ -526,6 +534,16 @@ void kp_input_frame(KpApp *a)
+ 		} else {
+ 			mobile_purchase_window(NULL, NULL, 0, 0);
+ 		}
++		int party = take_party_action();
++		if (party && mobile_map(a) && !ui->menu_depth && !ui->hud.textbox_mode && !ui->card.confirm_pending &&
++			!ui->input.targeting && !touch_placing(a)) {
++			kp_touch_cancel(&a->touch);
++			kp_ui_card_unarm(ui);
++			ConsoleInput input = {0};
++			input.kind = CONSOLE_PARTY;
++			input.event = party;
++			console(a, &input);
++		}
+ 		mobile_placement(a);
+ 	}
+ #endif
+diff --git a/native/kp_core/src/ui/kp_ui.h b/native/kp_core/src/ui/kp_ui.h
+index e979d92..074b13a 100644
+--- a/native/kp_core/src/ui/kp_ui.h
++++ b/native/kp_core/src/ui/kp_ui.h
+@@ -1642,7 +1642,9 @@ struct KpUi {
+ 	uint8_t launcher_file;         /* requests picked up by the host without closing the menu */
+ 	uint8_t launcher_movies, launcher_movie; /* available mask and selected History entry */
+ 	uint8_t launcher_missions[256]; /* 0 locked, 1 available, 2 completed, by campaign mission id */
+-	char launcher_save_caption[160], launcher_save_time[36]; /* single slot confirmation */
++	uint16_t launcher_next; /* pending briefing, independent of the autosave file */
++	uint8_t launcher_open_next;
++	char launcher_next_caption[160], launcher_save_caption[160], launcher_save_time[36]; /* single slot confirmation */
+ 	uint32_t episode_progress[6];          /* that host's highest known mapdata index per campaign */
+ 	uint32_t map_shuffle;                  /* an independent initial map choice, outside the simulation */
+ 	uint8_t single_slot;             /* host handles saving and resuming, without the named save dialogs */
+@@ -2219,6 +2221,11 @@ enum { KP_UI_TOUCH_PANEL, KP_UI_TOUCH_SELECT, KP_UI_TOUCH_ORDER, KP_UI_TOUCH_AIM
+ int kp_ui_touch_target(KpUi *ui, int32_t x, int32_t y);
+ int kp_ui_map_touch_hit(KpUi *ui, int32_t x, int32_t y, int32_t margin);
+ void kp_ui_map_touch_remember(KpUi *ui);
++void kp_ui_party_restore(KpUi *ui);
++int kp_ui_party_drop(KpUi *ui, int ref);
++int kp_ui_party_state(KpUi *ui, int *selected);
++void kp_ui_party_action(KpUi *ui, int action);
++int kp_ui_party_buildings(KpUi *ui);
+ void kp_ui_map_touch_select(KpUi *ui, int subject);
+ int kp_ui_map_touch_double(KpUi *ui, int32_t x, int32_t y, int subject);
+ /* The touch pad (phase 10, ADR 0014 point 4; ours, not the original's): a column of buttons drawn into s (index 0
+diff --git a/native/kp_core/src/ui/kp_ui_card.c b/native/kp_core/src/ui/kp_ui_card.c
+index d19eda0..283a236 100644
+--- a/native/kp_core/src/ui/kp_ui_card.c
++++ b/native/kp_core/src/ui/kp_ui_card.c
+@@ -703,7 +703,8 @@ void kp_ui_card_refresh(KpUi *ui)
+ 	if (k->confirm_selection != ui->hud.selection_serial) kp_ui_card_unarm(ui);
+ 	if (g->w->replay) replay_clock(ui);
+ 	if (ui->hud.card_refresh && (k->forced == KP_UI_SET_NONE || g->w->replay)) kp_ui_card_modes(ui);
+-	if (k->forced != KP_UI_SET_NONE) set = k->forced;
++	if (ui->single_slot && kp_ui_party_buildings(ui)) set = KP_UI_SET_NONE;
++	else if (k->forced != KP_UI_SET_NONE) set = k->forced;
+ 	else if (k->merged != KP_UI_SET_NONE) set = k->merged;
+ 	else set = status ? (uint16_t)kp_unit_get_button_set(g, status) : KP_UI_SET_NONE;
+ 	if (set != k->set) {
+diff --git a/native/kp_core/src/ui/kp_ui_input.c b/native/kp_core/src/ui/kp_ui_input.c
+index a3e0174..b1592f2 100644
+--- a/native/kp_core/src/ui/kp_ui_input.c
++++ b/native/kp_core/src/ui/kp_ui_input.c
+@@ -230,7 +230,8 @@ static void select_locally(KpUi *ui, const int64_t *units, int n, int sound, int
+ {
+ 	kp_select_locally(game(ui), units, n);
+ 	if (sound) kp_ui_selection_sound(ui, units, n);
+-	if (send) send_selection(ui, units, n);
++	/* A building roster is a set of shortcuts. Only an isolated building can receive orders. */
++	if (send) send_selection(ui, units, ui->single_slot && kp_ui_party_buildings(ui) ? 0 : n);
+ }
+ 
+ /* --- the control groups (group.cpp, atlas P22, P25) --- */
+@@ -671,6 +672,7 @@ static void click_select(KpUi *ui, int32_t x, int32_t y)
+ }
+ 
+ /* BoxSelectUnits 0x4bc2d0. */
++static void touch_box(KpUi *ui, const int64_t *found, int count);
+ static void box_select(KpUi *ui, int32_t l, int32_t t, int32_t r, int32_t b)
+ {
+ 	KpGame *g = game(ui);
+@@ -678,6 +680,11 @@ static void box_select(KpUi *ui, int32_t l, int32_t t, int32_t r, int32_t b)
+ 	int64_t buf[SLOTS], copy[SLOTS * 2], *found;
+ 	int count, n, k;
+ 	found = kp_query_overlap(g, l, t, r, b, &count);
++	if (ui->single_slot && !g->w->replay) {
++		touch_box(ui, found, count);
++		kp_query_release(g, found);
++		return;
++	}
+ 	n = filter_selectable(ui, found, count, buf, 0);
+ 	kp_query_release(g, found);
+ 	if (n == 0) return;
+diff --git a/native/kp_core/src/ui/kp_ui_lines.c b/native/kp_core/src/ui/kp_ui_lines.c
+index 0fcc61b..7eb25e2 100644
+--- a/native/kp_core/src/ui/kp_ui_lines.c
++++ b/native/kp_core/src/ui/kp_ui_lines.c
+@@ -194,10 +194,10 @@ static const uint8_t *touch_mission_hint(const KpUi *ui, const uint8_t *text)
+ {
+ 	static const struct { const char *original, *touch, *ru_match, *ru_touch; } hints[] = {
+ 		{ "You can select multiple units by clicking",
+-		  "TIP\nTap twice and drag on the second touch to draw a selection box.\n"
+-		  "Double-tap an already selected unit to select nearby units of the same type.",
++		  "TIP\nTap twice and drag on the second touch to add units.\n"
++		  "Hold a number to save the group. Tap to recall, then tap again to center.",
+ 		  "щелкнув рядом с ними",
+-		  "СОВЕТ\nДважды коснитесь поля боя и тяните палец после второго касания, чтобы выделить бойцов рамкой.\nДважды коснитесь уже выделенного бойца, чтобы выбрать ближайших бойцов того же типа." },
++		  "СОВЕТ\nДвойным касанием с протяжкой добавляйте бойцов рамкой.\nУдержите номер, чтобы запомнить отряд. Нажмите, чтобы выбрать его, ещё раз — чтобы найти на карте." },
+ 		{ "Select a unit and right-click on",
+ 		  "TIP\nSelect a unit, then double-tap a Shield Battery to recharge its shields.\n"
+ 		  "Or select the battery, tap Recharge Shields and choose an area.",
+diff --git a/native/kp_core/src/ui/kp_ui_menus.c b/native/kp_core/src/ui/kp_ui_menus.c
+index 8c7f26a..cef055a 100644
+--- a/native/kp_core/src/ui/kp_ui_menus.c
++++ b/native/kp_core/src/ui/kp_ui_menus.c
+@@ -903,7 +903,9 @@ static void launcher_panel(KpUi *ui, int32_t dialog, int panel)
+ 			enabled = ru >= 0;
+ 			if (enabled && !l->list[ru].speech) label = "Русский (текст)";
+ 		}
+-		if (panel == KP_UI_LAUNCHER_HOME && IDS[k] == 2 && !ui->slot_available) label = NULL;
++		if (panel == KP_UI_LAUNCHER_HOME && IDS[k] == 2 && !ui->slot_available && !ui->launcher_next) label = NULL;
++		if (panel == KP_UI_LAUNCHER_HOME && IDS[k] == 8 && ui->slot_available && ui->launcher_next)
++			label = kp_ui_web_text(ui, "Load saved game", "Загрузить сохранение");
+ 		if (panel == KP_UI_LAUNCHER_CAMPAIGN && IDS[k] == 5 && !ui->launcher_bonus_available) label = NULL;
+ 		if (panel == KP_UI_LAUNCHER_HISTORY && k >= 1 && k <= KP_UI_LAUNCHER_MOVIE_COUNT &&
+ 			!(ui->launcher_movies & (1u << (k - 1)))) label = NULL;
+@@ -919,7 +921,8 @@ static int launcher_button(KpUi *ui, int32_t dialog, int result)
+ 	int target = -1;
+ 	switch (ui->launcher_panel) {
+ 	case KP_UI_LAUNCHER_HOME:
+-		if (result == 2 && ui->slot_available) return launcher_continue(ui, dialog);
++		if (result == 2 && (ui->slot_available || ui->launcher_next)) return launcher_continue(ui, dialog, ui->launcher_next != 0);
++		if (result == 8 && ui->slot_available && ui->launcher_next) return launcher_continue(ui, dialog, 0);
+ 		if (result == 3) target = KP_UI_LAUNCHER_CAMPAIGN;
+ 		if (result == 5) target = KP_UI_LAUNCHER_OPTIONS;
+ 		if (result == 4) {
+diff --git a/native/kp_core/src/ui/kp_ui_options.c b/native/kp_core/src/ui/kp_ui_options.c
+index 65aadfb..6c4016a 100644
+--- a/native/kp_core/src/ui/kp_ui_options.c
++++ b/native/kp_core/src/ui/kp_ui_options.c
+@@ -576,7 +576,7 @@ static const char *const TOUCH_TIPS[TIPS_EXPANSION + 1] = {
+ 	[22] = "Open Menu, then Options, to adjust the music and effects volumes.",
+ 	[24] = "Open Menu, then Options, to set the game speed to Slow, Medium, or Fast.",
+ 	[25] = "You can change the game speed during a mission. Try Slow when you need more time to plan your next orders.",
+-	[27] = "To select just one unit from a group, tap its picture in the unit panel.",
++	[27] = "Tap a portrait to isolate one unit. Hold it to remove just that unit from the selection.",
+ 	[31] = "Tap Unload All, then tap an unloading area. To unload one passenger, tap its picture in the unit panel.",
+ 	[34] = "Drag on the minimap to move the view quickly across the battlefield.",
+ 	[36] = "To add another friendly unit to your group, double-tap that unit while the group is selected.",
+@@ -584,13 +584,13 @@ static const char *const TOUCH_TIPS[TIPS_EXPANSION + 1] = {
+ 	[38] = "Upgrade Overlords at the Lair or Hive to carry units. Select the units, then double-tap the upgraded Overlord to load them.",
+ 	[39] = "Choose Random Map from the main menu to play a skirmish outside the campaigns.",
+ 	[40] = "Use Show Tips at Startup in the in-game Options to choose whether tips appear when a mission starts.",
+-	[42] = "To select a group, tap twice and drag on the second touch to draw a box around the units.",
++	[42] = "Tap twice and drag on the second touch. Each new box adds to your selection.",
+ 	[49] = "When placing a building, tap its location, then tap Place to build it or Cancel to back out.",
+ 	[55] = "Music and effects volumes can be adjusted independently in Options.",
+ 	[57] = "Choose Main Menu from the in-game menu to leave the mission and keep your progress for Continue.",
+ 	[61] = "The rectangle on the minimap shows which part of the battlefield you are viewing.",
+ 	[62] = "To replace a Reaver's Scarabs, select the Reaver and tap Build Scarab.",
+-	[65] = "Double-tap an already selected friendly unit to select nearby units of the same type.",
++	[65] = "Double-tap a selected unit to add nearby units of the same type.",
+ 	[67] = "Double-tap a point on the ground to move your selected units there.",
+ 	[68] = "Select two High Templars and tap Archon Warp to merge them into an Archon.",
+ 	[69] = "Tap a selected unit's animated portrait to center the view on that unit.",
+@@ -620,7 +620,7 @@ static const char *const TOUCH_TIPS_RU[TIPS_EXPANSION + 1] = {
+ 	[22] = "Громкость музыки и эффектов можно изменить в опциях игрового меню.",
+ 	[24] = "В опциях игрового меню можно выбрать одну из трёх скоростей игры.",
+ 	[25] = "Скорость можно изменить прямо в миссии. Медленный режим даёт больше времени на обдумывание приказов.",
+-	[27] = "Чтобы выбрать одного бойца из группы, коснитесь его значка на панели информации.",
++	[27] = "Коснитесь значка, чтобы выбрать одного бойца. Удерживайте значок, чтобы убрать бойца из выделения.",
+ 	[31] = "Отдайте приказ высадить всех и коснитесь нужного места. Для высадки одного бойца коснитесь его значка.",
+ 	[34] = "Проведите по мини-карте, чтобы быстро переместить камеру.",
+ 	[36] = "Чтобы добавить бойца в выделенную группу, дважды коснитесь этого бойца.",
+@@ -628,13 +628,13 @@ static const char *const TOUCH_TIPS_RU[TIPS_EXPANSION + 1] = {
+ 	[38] = "Улучшите надзирателей в логове или улье. Для погрузки выделите бойцов и дважды коснитесь улучшенного надзирателя.",
+ 	[39] = "Чтобы сыграть вне кампании, выберите «Случайная карта» в главном меню.",
+ 	[40] = "В опциях можно выбрать, показывать ли подсказки в начале миссий.",
+-	[42] = "Дважды коснитесь поля боя и после второго касания потяните палец, чтобы выделить группу рамкой.",
++	[42] = "Дважды коснитесь поля боя и тяните рамку со второго касания. Каждая рамка добавляет бойцов к выделению.",
+ 	[49] = "При размещении здания коснитесь места и подтвердите постройку. Для выхода нажмите кнопку отмены.",
+ 	[55] = "Громкость музыки и эффектов регулируется отдельно в опциях.",
+ 	[57] = "Чтобы выйти с сохранением прогресса, выберите «Главное меню» в меню миссии.",
+ 	[61] = "Прямоугольник на мини-карте обозначает видимую часть поля боя.",
+ 	[62] = "Чтобы пополнить запас скарабеев, выберите разорителя и нажмите кнопку производства скарабея.",
+-	[65] = "Дважды коснитесь уже выделенного бойца, чтобы выбрать ближайших бойцов того же типа.",
++	[65] = "Дважды коснитесь выделенного бойца, чтобы добавить ближайших бойцов того же типа.",
+ 	[67] = "Дважды коснитесь нужного места, чтобы отправить туда выделенных бойцов.",
+ 	[68] = "Выделите двух высших тамплиеров и отдайте приказ объединиться в архонта.",
+ 	[69] = "Коснитесь портрета выделенного бойца, чтобы переместить к нему камеру.",
+diff --git a/native/kp_core/src/ui/kp_ui_scroll.c b/native/kp_core/src/ui/kp_ui_scroll.c
+index 8fbc401..f17a0c3 100644
+--- a/native/kp_core/src/ui/kp_ui_scroll.c
++++ b/native/kp_core/src/ui/kp_ui_scroll.c
+@@ -77,10 +77,11 @@ void kp_ui_set_screen_position(KpUi *ui, int32_t x, int32_t y)
+ {
+ 	KpUiInput *p = in(ui);
+ 	if (sc(ui)->pan) return;
+-	if (x < 0) x = 0;
+-	else if ((uint32_t)x >= (uint32_t)max_x(ui)) x = max_x(ui);
+-	if (y < 0) y = 0;
+-	else if ((uint32_t)y >= (uint32_t)max_y(ui)) y = max_y(ui);
++	int32_t rx = scroll_room(ui, ui->view_w), ry = scroll_room(ui, ui->view_h);
++	if (x < -rx) x = -rx;
++	else if (x > max_x(ui) + rx) x = max_x(ui) + rx;
++	if (y < -ry) y = -ry;
++	else if (y > max_y(ui) + ry) y = max_y(ui) + ry;
+ 	x &= ~7;
+ 	y &= ~7;
+ 	if (x != p->screen_x || y != p->screen_y) p->camera_moved = 1;
+@@ -106,7 +107,7 @@ void kp_ui_start_screen(KpUi *ui)
+ 	}
+ 	tx -= ui->view_w / TILE / 2;
+ 	ty -= ui->view_h / TILE / 2;
+-	kp_ui_set_screen_position(ui, (tx > 0 ? tx : 0) * TILE, (ty > 0 ? ty : 0) * TILE);
++	kp_ui_set_screen_position(ui, tx * TILE, ty * TILE);
+ 	in(ui)->camera_moved = 1;
+ }
+ 
+diff --git a/native/kp_core/src/ui/kp_ui_touch_map.h b/native/kp_core/src/ui/kp_ui_touch_map.h
+index 7498385..afbd10f 100644
+--- a/native/kp_core/src/ui/kp_ui_touch_map.h
++++ b/native/kp_core/src/ui/kp_ui_touch_map.h
+@@ -49,7 +49,86 @@ static int touch_group_member(KpGame *g, int64_t u)
+ 	return u && !g->w->replay && kp_unit_get_owner(g, u) == g->local_player && multi_selectable(g, u);
+ }
+ 
+-static void touch_select_type(KpUi *ui, int64_t leader)
++static int party_building(KpGame *g, int64_t u)
++{
++	return u && !g->w->replay && kp_unit_get_owner(g, u) == g->local_player && (unit_flags(g, u) & DAT_BUILDING);
++}
++
++int kp_ui_party_buildings(KpUi *ui)
++{
++	KpGame *g = game(ui);
++	return g && g->local_selection[1] && party_building(g, g->local_selection[0]);
++}
++
++static int party_contains(const int64_t *list, int n, int64_t unit)
++{
++	for (int i = 0; i < n; i++) if (list[i] == unit) return 1;
++	return 0;
++}
++
++static int party_prior(KpUi *ui, int64_t *list)
++{
++	KpGame *g = game(ui);
++	int n = 0;
++	for (int i = 0; i < SLOTS; i++) {
++		int64_t u = kp_unit_from_ref(g, in(ui)->touch_prior[i]);
++		if (u && visible(g, u, 0)) list[n++] = u;
++	}
++	return n;
++}
++
++void kp_ui_party_restore(KpUi *ui)
++{
++	int64_t list[SLOTS];
++	int n = party_prior(ui, list);
++	select_locally(ui, list, n, 0, 1);
++}
++
++int kp_ui_party_drop(KpUi *ui, int ref)
++{
++	KpGame *g = game(ui);
++	int64_t unit = kp_unit_from_ref(g, ref), list[SLOTS];
++	int n = 0, dropped = 0;
++	if (!unit) return 0;
++	for (int i = 0; i < SLOTS && g->local_selection[i]; i++) {
++		if (g->local_selection[i] == unit) dropped = 1;
++		else list[n++] = g->local_selection[i];
++	}
++	if (dropped) select_locally(ui, list, n, 0, 1);
++	return dropped;
++}
++
++/* Keep earlier picks first, never evict a member at the twelve-unit limit.
++ * When starting from scratch, mobile units take precedence over buildings. */
++static void touch_box(KpUi *ui, const int64_t *found, int count)
++{
++	KpGame *g = game(ui);
++	int64_t list[SLOTS], buildings[SLOTS], inspect = 0;
++	int n = 0, nb = 0, structures = party_building(g, g->local_selection[0]);
++	for (int i = 0; i < SLOTS && g->local_selection[i]; i++) {
++		int64_t u = g->local_selection[i];
++		if (structures ? party_building(g, u) : touch_group_member(g, u)) list[n++] = u;
++	}
++	int before = n;
++	for (int i = 0; i < count && n < SLOTS; i++) {
++		int64_t u = found[i];
++		if (unit_flags(g, u) & DAT_SUBUNIT) u = kp_unit_get_subunit(g, u);
++		if (!u || !visible(g, u, 0) || unselectable(kp_unit_get_type(g, u)) || party_contains(list, n, u)) continue;
++		if (structures) {
++			if (party_building(g, u)) list[n++] = u;
++		} else if (touch_group_member(g, u)) list[n++] = u;
++		else if (party_building(g, u)) {
++			if (nb < SLOTS && !party_contains(buildings, nb, u)) buildings[nb++] = u;
++		} else inspect = u;
++	}
++	if (!n && nb) { memcpy(list, buildings, nb * sizeof *list); n = nb; }
++	if (!n && inspect) list[n++] = inspect;
++	if (n == before) return;
++	select_locally(ui, list, n, 1, 1);
++	if (n == 1) flash_rally(ui, list[0]);
++}
++
++static void touch_select_type(KpUi *ui, int64_t leader, int64_t *party, int kept)
+ {
+ 	KpGame *g = game(ui);
+ 	KpUiInput *p = in(ui);
+@@ -86,25 +165,28 @@ static void touch_select_type(KpUi *ui, int64_t leader)
+ 		result[at] = u;
+ 	}
+ 	kp_query_release(g, found);
+-	select_locally(ui, result, n, 1, 1);
++	for (int i = 0; i < n && kept < SLOTS; i++) {
++		if (!party_contains(party, kept, result[i])) party[kept++] = result[i];
++	}
++	select_locally(ui, party, kept, 1, 1);
+ }
+ 
+ int kp_ui_map_touch_double(KpUi *ui, int32_t x, int32_t y, int subject)
+ {
+ 	KpGame *g = game(ui);
+ 	int64_t u = kp_unit_from_ref(g, subject), party[SLOTS];
+-	int n = 0, selected = 0, transport = 0;
++	int n = party_prior(ui, party), transport = 0;
+ 	if (u && !visible(g, u, 1)) return 0;
+-	for (int i = 0; i < SLOTS; i++) {
+-		int64_t member = kp_unit_from_ref(g, in(ui)->touch_prior[i]);
+-		if (!member || !visible(g, member, 0)) continue;
+-		party[n++] = member;
+-		selected |= member == u;
++	for (int i = 0; u && i < n; i++) {
++		int64_t member = party[i];
+ 		if (member != u && kp_unit_get_owner(g, member) == g->local_player && kp_can_load(g, member, u)) transport = 1;
+ 	}
+-	if (touch_group_member(g, u) && !transport) {
+-		if (selected) {
+-			touch_select_type(ui, u);
++	if (party_building(g, u) && n && party_building(g, party[0])) {
++		if (n < SLOTS && !party_contains(party, n, u)) party[n++] = u;
++		select_locally(ui, party, n, 1, 1);
++	} else if (touch_group_member(g, u) && !transport) {
++		if (party_contains(party, n, u)) {
++			touch_select_type(ui, u, party, n);
+ 		} else {
+ 			int kept = 0;
+ 			for (int i = 0; i < n; i++) {
+@@ -124,3 +206,136 @@ int kp_ui_map_touch_double(KpUi *ui, int32_t x, int32_t y, int subject)
+ 	}
+ 	return 1;
+ }
++
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++
++/* A replacement must refer to the same two rosters the player reviewed. The
++ * simulation keeps running while the dialog is open, so compare live IDs. */
++EM_JS(void, party_notice, (int group, int count), {
++	Module.kpLauncher.menuUI.groups.notice(group, count);
++	if (count >= 0) Module.kpLauncher.saveRequested = true;
++})
++
++EM_JS(int, party_review, (int group, int confirm, const uint16_t *refs, const uint8_t **names), {
++	const ids = HEAPU16.subarray(refs >> 1, (refs >> 1) + 24);
++	const labels = Array.from(HEAPU32.subarray(names >> 2, (names >> 2) + 24), p => p ? UTF8ToString(p) : "");
++	return Module.kpLauncher.menuUI.groups.review(group, confirm, ids.join(','), labels) ? 1 : 0;
++})
++
++/* Stable references in the native single-player save. Reading a group must
++ * never erase passengers or workers temporarily hidden inside a mine. */
++static int party_members(KpUi *ui, int group, int64_t *members, int *selected)
++{
++	KpGame *g = game(ui);
++	int64_t *row = g->groups[g->local_player][group];
++	int n = 0, visible_count = 0, match = 1, count = 0;
++	while (count < SLOTS && g->local_selection[count]) count++;
++	for (int k = 0; k < SLOTS && row[k]; k++) {
++		int64_t u = kp_unit_from_ref(g, row[k]);
++		if (!u || kp_unit_get_owner(g, u) != g->local_player) continue;
++		row[n] = row[k];
++		members[n++] = u;
++		if (g->w->spr.flags[kp_unit_sprite(g, u)] & KP_SF_HIDDEN) continue;
++		visible_count++;
++		if (!party_contains(g->local_selection, count, u)) match = 0;
++	}
++	if (n < SLOTS) row[n] = 0;
++	*selected = match && count && count == visible_count;
++	return n;
++}
++
++int kp_ui_party_state(KpUi *ui, int *selected)
++{
++	int64_t members[SLOTS];
++	int mask = 0, match;
++	*selected = 0;
++	for (int i = 1; i <= 9; i++) {
++		if (party_members(ui, i, members, &match)) mask |= 1 << i;
++		if (match) *selected |= 1 << i;
++	}
++	return mask;
++}
++
++static void party_centre(KpUi *ui, int64_t *list, int n)
++{
++	KpGame *g = game(ui);
++	int64_t x = 0, y = 0, closest = 0, best = INT64_MAX;
++	for (int i = 0; i < n; i++) {
++		x += kp_unit_get_x(g, list[i]);
++		y += kp_unit_get_y(g, list[i]);
++	}
++	x /= n;
++	y /= n;
++	for (int i = 0; i < n; i++) {
++		int64_t dx = kp_unit_get_x(g, list[i]) - x, dy = kp_unit_get_y(g, list[i]) - y;
++		if (llabs(dx) < ui->view_w / 2 && llabs(dy) < ui->view_h / 2) {
++			closest = 0;
++			break;
++		}
++		if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; closest = list[i]; }
++	}
++	if (closest) kp_ui_centre_on_unit(ui, closest);
++	else kp_ui_set_screen_position(ui, ((int32_t)x - ui->view_w / 2) & ~7, ((int32_t)y - ui->view_h / 2) & ~7);
++}
++
++void kp_ui_party_action(KpUi *ui, int action)
++{
++	KpGame *g = game(ui);
++	int group = action % 10, mode = action / 10, selected, n, count = 0;
++	int64_t members[SLOTS], list[SLOTS], *row;
++	uint16_t refs[2 * SLOTS] = {0};
++	const uint8_t *names[2 * SLOTS] = {0};
++	if (!g || g->w->replay || g->local_player < 0 || g->local_player >= KP_SELECTION_PLAYERS) return;
++	if (action < 0) { kp_ui_party_drop(ui, -action); return; }
++	if (action > 65535) {
++		int ref = action - 65536;
++		int64_t u = kp_unit_from_ref(g, ref);
++		if (u && party_contains(g->local_selection, SLOTS, u)) kp_ui_map_touch_select(ui, ref);
++		return;
++	}
++	if (group < 1 || group > 9 || mode > 2) return;
++	n = party_members(ui, group, members, &selected);
++	if (mode == 0) {
++		if (!n) return;
++		for (int i = 0; i < n; i++) {
++			int64_t u = members[i];
++			if (g->w->spr.flags[kp_unit_sprite(g, u)] & KP_SF_HIDDEN) continue;
++			if (count && (party_building(g, list[0]) != party_building(g, u) ||
++				(!party_building(g, u) && (!touch_group_member(g, u) || !touch_group_member(g, list[0]))))) continue;
++			list[count++] = u;
++		}
++		if (!count) { party_centre(ui, members, n); return; }
++		if (selected) party_centre(ui, list, count);
++		else {
++			select_locally(ui, list, count, 1, 1);
++			if (count == 1) flash_rally(ui, list[0]);
++		}
++		return;
++	}
++	if (!selected) {
++		for (int i = 0; i < SLOTS && g->local_selection[i]; i++) {
++			int64_t u = g->local_selection[i];
++			if (kp_unit_get_owner(g, u) != g->local_player || kp_unit_is_dead(g, u)) {
++				party_notice(group, -1);
++				return;
++			}
++			refs[SLOTS + count++] = kp_ui_unit_ref(g, u);
++		}
++	}
++	if (!n && !count) { party_notice(group, -1); return; }
++	if (n || mode == 2) {
++		for (int i = 0; i < n; i++) {
++			refs[i] = kp_ui_unit_ref(g, members[i]);
++			names[i] = kp_ui_unit_type_name(ui, kp_unit_get_type(g, members[i]));
++		}
++		for (int i = 0; i < count; i++)
++			names[i + SLOTS] = kp_ui_unit_type_name(ui, kp_unit_get_type(g, g->local_selection[i]));
++		if (!party_review(group, mode == 2, refs, names)) return;
++	}
++	row = g->groups[g->local_player][group];
++	for (int i = 0; i < SLOTS; i++) row[i] = refs[SLOTS + i];
++	party_notice(group, count);
++	kp_ui_play_click(ui);
++}
++#endif
+diff --git a/native/kp_core/src/ui/kp_ui_web_continue.h b/native/kp_core/src/ui/kp_ui_web_continue.h
+index 8c872cf..011a52d 100644
+--- a/native/kp_core/src/ui/kp_ui_web_continue.h
++++ b/native/kp_core/src/ui/kp_ui_web_continue.h
+@@ -8,12 +8,18 @@ static void launcher_continue_done(KpUi *ui, int32_t result)
+ 	}
+ }
+ 
+-static int launcher_continue(KpUi *ui, int32_t owner)
++static int launcher_continue(KpUi *ui, int32_t owner, int next)
+ {
+ 	char description[KP_UI_POPUP_TEXT];
+ 	int ok;
+-	if (ui->menus.screen != owner || ui->menus.popup >= 0 || !ui->slot_available) return 1;
+-	if (ui->launcher_save_time[0]) {
++	if (ui->menus.screen != owner || ui->menus.popup >= 0 || (!ui->slot_available && !ui->launcher_next)) return 1;
++	ui->launcher_open_next = next != 0;
++	if (next) {
++		const char *warning = ui->slot_available ? kp_ui_web_text(ui,
++			"\n\nStarting will replace the saved game.", "\n\nПосле старта сохранение будет заменено.") : "";
++		snprintf(description, sizeof description, kp_ui_web_text(ui, "Start the next mission?\n\n%s%s", "Начать следующую миссию?\n\n%s%s"),
++			ui->launcher_next_caption, warning);
++	} else if (ui->launcher_save_time[0]) {
+ 		snprintf(description, sizeof description, kp_ui_web_text(ui, "Continue the game?\n\n%s\nSaved %s", "Продолжить игру?\n\n%s\nСохранено %s"),
+ 			ui->launcher_save_caption, ui->launcher_save_time);
+ 	} else {
+diff --git a/native/kp_present/kp_phone_hud.h b/native/kp_present/kp_phone_hud.h
+index 0d9ac62..603c47f 100644
+--- a/native/kp_present/kp_phone_hud.h
++++ b/native/kp_present/kp_phone_hud.h
+@@ -238,7 +238,8 @@ static void hud_portrait(KpCanvas *c, KpUi *ui, PhoneBox box)
+ 	bezel.w = phone_min(d->bitmap.w, video.x + video.w + 5) - bezel.x;
+ 	bezel.h = phone_min(d->bitmap.h, video.y + video.h + 5) - bezel.y;
+ 	if (bezel.w <= 0 || bezel.h <= 0) return;
+-	dest = phone_box(box.x, box.y, box.w, box.w * bezel.h / bezel.w);
++	dest = phone_fit(box, bezel.w, bezel.h);
++	dest.y = box.y;
+ 	PhoneBox hit = scale_rect(video, bezel, dest);
+ 	if (c->canvas.ids_next) {
+ 		const int edge = 6;
+@@ -259,10 +260,17 @@ static void hud_status_art(KpCanvas *c, KpUi *ui, int dialog, const KpUiControl
+ 	KpUiCanvas *out = &c->canvas;
+ 	KpUiControl local = *control;
+ 	KpUiText saved = ui->text;
+-	PhoneBox source = control_rect(control);
++	PhoneBox source = control_rect(control), native = source;
++	/* Most buildings have no small group wireframe. Scale the full live
++	 * wireframe instead of showing the placeholder in the group atlas. */
++	if (interactive && kp_ui_party_buildings(ui) && ui->status.wireframe >= 0) {
++		const KpUiControl *wire = &ui->controls[ui->status.wireframe];
++		local.draw = wire->draw;
++		source = control_rect(wire);
++	}
+ 	KpUiSurface art = { source.w, source.h, NULL };
+ 	size_t bytes;
+-	if (!control->draw || source.w <= 0 || source.h <= 0 || dest.w <= 0 || dest.h <= 0) return;
++	if (!local.draw || source.w <= 0 || source.h <= 0 || dest.w <= 0 || dest.h <= 0) return;
+ 	bytes = (size_t)source.w * source.h;
+ 	if (out->scratch_size < bytes) {
+ 		uint8_t *grown = (uint8_t *)realloc(out->scratch, bytes);
+@@ -288,19 +296,45 @@ static void hud_status_art(KpCanvas *c, KpUi *ui, int dialog, const KpUiControl
+ 	kp_ui_image_erase(ui, &art, rect, NULL, 0, 0);
+ 	if (interactive) {
+ 		const KpUiControl *d = &ui->controls[dialog];
+-		source.x += d->left;
+-		source.y += d->top;
+-		phone_hud_hit(c, dialog, source, dest);
++		native.x += d->left;
++		native.y += d->top;
++		phone_hud_hit(c, dialog, native, dest);
++	}
++}
++
++EM_JS(void, phone_groups, (int x, int y, int w, int h, int race, int mask, int selected), {
++	Module.kpLauncher?.menuUI?.groups?.draw(x, y, w, h, race, mask, selected);
++})
++EM_JS(void, phone_member, (int x, int y, int w, int h, int ref, const uint8_t *name, int buildings), {
++	Module.kpLauncher?.menuUI?.groups?.member(x, y, w, h, ref, UTF8ToString(name), !!buildings);
++})
++
++/* A translucent backing only under the actual information. Keep the playfield
++ * interactive between controls, even at the edges of the map. */
++static void hud_shade(KpCanvas *c, KpUi *ui, int x, int y, int w, int h)
++{
++	KpUiCanvas *out = &c->canvas;
++	uint8_t black = kp_ui_minimap_black(ui);
++	for (int j = phone_max(0, y); j < phone_min(out->h, y + h); j++) {
++		for (int i = phone_max(0, x); i < phone_min(out->w, x + w); i++) {
++			size_t at = (size_t)j * out->w + i;
++			if (out->next[2 * at + 1]) continue;
++			out->next[2 * at] = black;
++			out->next[2 * at + 1] = KP_UI_CANVAS_BLEND_A;
++			out->blends++;
++		}
+ 	}
+ }
+ 
+-static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources)
++static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources, int interactive)
+ {
+ 	const KpUiControl *name = NULL, *wire = NULL, *progress = NULL;
+ 	const KpUiControl *vitals[2], *details[8], *slots[15];
+ 	const uint8_t *work;
+ 	int status = ui->status.panel, nv = 0, nd = 0, ns = 0;
+-	const int line = 21, gap = 6;
++	const int gap = 5;
++	int line = 21, end = area.y + area.h;
++	int portrait = c->h >= c->w;
+ 	int y = area.y, slots_y, rail, text_x, text_width, bottom = area.y;
+ 	if (!ui->hud.selection_count || status < 0 || area.w < 76 || area.h < 36) return bottom;
+ 	for (int id = ui->controls[status].child; id >= 0; id = ui->controls[id].next) {
+@@ -315,23 +349,83 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources)
+ 		default: break;
+ 		}
+ 	}
++	/* The same area holds either a roster or the information for one unit. */
++	if (ui->hud.selection_count > 1 && ns) {
++		int cols = phone_min(ns, phone_min(6, phone_max(3, area.w / 46)));
++		int rows = (ns + cols - 1) / cols;
++		int title = area.h >= rows * 39 + 30 ? 28 : 0;
++		int side = phone_min(56, phone_min((area.w + gap) / cols - gap, (area.h - title + gap) / rows - gap));
++		if (title) {
++			char text[64];
++			const char *kind = kp_ui_party_buildings(ui) ? kp_ui_web_text(ui, "Buildings", "Здания") :
++				kp_ui_web_text(ui, "Squad", "Отряд");
++			snprintf(text, sizeof text, "%s   %d / %d", kind, ns, KP_UI_SLOTS);
++			(void)phone_menu_label((const uint8_t *)text, area.x, y, area.w, title, 8, 0);
++			y += title;
++		}
++		for (int j = 0; j < ns; j++) {
++			PhoneBox box = phone_box(area.x + (j % cols) * (side + gap), y + (j / cols) * (side + gap), side, side);
++			hud_status_art(c, ui, status, slots[j], box, 1);
++			if (interactive) phone_member(box.x, box.y, side, side, kp_ui_unit_ref(ui->game, slots[j]->slot.unit),
++				kp_ui_unit_type_name(ui, slots[j]->slot.frame), kp_ui_party_buildings(ui));
++		}
++		bottom = y + rows * (side + gap) - gap;
++		hud_shade(c, ui, area.x - 4, area.y - 3, phone_max(phone_min(area.w, 179), cols * (side + gap) - gap) + 8, bottom - area.y + 7);
++		return bottom;
++	}
++	/* In portrait the wireframe shares the header with the name and vitals.
++	 * Below it, translated stats and the queue can use the full width. */
++	int wire_w = wire && portrait ? phone_min(72, area.w / 4) : 0;
++	int header_w = area.w - (wire_w ? wire_w + gap : 0);
+ 	if (name) {
+ 		/* Use the free space beside the counters on wide phones. This leaves
+ 		 * the full column for vitals and the upgrade/production icons. */
+ 		int title_w = phone_min(area.w, resources.x - area.x - 12);
+-		if (c->w > c->h && title_w >= 200) {
++		if (c->w > c->h && title_w >= 165) {
+ 			(void)phone_menu_label(name->text, area.x, resources.y, title_w, resources.h, 8, 0);
+ 		} else {
+-			(void)phone_menu_label(name->text, area.x, y, area.w, 34, 8, 0);
+-			y += 36;
++			(void)phone_menu_label(name->text, area.x, y, header_w, 30, 8, 0);
++			y += 32;
+ 		}
+ 	}
+-	rail = wire ? phone_min(92, phone_max(50, area.w / 3)) : 0;
+-	text_x = area.x + (wire ? rail + gap : 0);
++	rail = wire && !portrait ? phone_min(100, phone_max(76, area.w / 3)) : 0;
++	int reserved = ns ? 47 : 0;
++	int lines = nd + 2 * !!progress;
++	if (portrait && wire) {
++		lines += nv;
++		reserved = ns ? (ns > 5 ? 81 : 46) : 3;
++	}
++	line = phone_min(line, phone_max(14, (end - y - reserved) / phone_max(1, lines)));
++	text_x = area.x + (rail ? rail + gap : 0);
+ 	text_width = area.x + area.w - text_x;
+-	if (wire) {
++	if (wire && portrait) {
++		PhoneBox source = control_rect(wire);
++		int wire_h = phone_min(wire_w, phone_max(40, y - area.y + nv * line));
++		PhoneBox art = phone_fit(phone_box(area.x + area.w - wire_w, area.y, wire_w, wire_h), source.w, source.h);
++		hud_status_art(c, ui, status, wire, art, 0);
++		/* The colors of the shield, health and energy fields remain independent. */
++		for (int j = 0; j < nv; j++) {
++			const uint8_t *value = vitals[j]->text;
++			const char *start = (const char *)value;
++			const char *space = value == (const uint8_t *)ui->status.hp_text ? strchr(start, ' ') : NULL;
++			int vx = area.x, width = header_w;
++			if (space) {
++				char shields[sizeof ui->status.hp_text];
++				memcpy(shields, start, (size_t)(space - start));
++				shields[space - start] = 0;
++				width = (header_w - gap) / 2;
++				(void)phone_menu_label((const uint8_t *)shields, vx, y, width, line, 27, 0);
++				value = (const uint8_t *)(space + 1);
++				vx += width + gap;
++			}
++			(void)phone_menu_label(value, vx, y, width, line, kp_ui_web_status_kind(ui, vitals[j]), 0);
++			y += line;
++		}
++		y = phone_max(y, area.y + wire_h) + 3;
++		bottom = y;
++	} else if (wire) {
+ 		PhoneBox source = control_rect(wire);
+-		int wire_h = phone_max(48, phone_min(66, area.y + area.h - y - (nv + 1) * line));
++		int wire_h = phone_max(28, phone_min(62, end - y - nv * line - (ns > 4 ? reserved : 0)));
+ 		PhoneBox art = phone_fit(phone_box(area.x, y, rail, wire_h), source.w, source.h);
+ 		hud_status_art(c, ui, status, wire, art, 0);
+ 		bottom = y + wire_h;
+@@ -340,7 +434,7 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources)
+ 			/* The original HP control joins shields and health. In the narrow
+ 			 * wireframe column reserve a separate line for each when it fits. */
+ 			if (value == (const uint8_t *)ui->status.hp_text &&
+-				bottom + (nv - j + 1) * line <= area.y + area.h) {
++				bottom + (nv - j + 1) * line <= end - (ns > 4 ? reserved : 0)) {
+ 				const char *start = (const char *)value, *space = strchr(start, ' ');
+ 				if (space) {
+ 					char shields[sizeof ui->status.hp_text];
+@@ -357,7 +451,7 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources)
+ 	}
+ 	slots_y = y;
+ 	work = progress ? kp_ui_web_status_work(ui) : NULL;
+-	if (work && *work && nd == 1 && text_width >= 160) {
++	if (work && *work && nd == 1 && text_width >= 206) {
+ 		char activity[128];
+ 		snprintf(activity, sizeof activity, "%s: %s", (const char *)details[0]->text, (const char *)work);
+ 		(void)phone_menu_label((const uint8_t *)activity, text_x, slots_y, text_width, line, 20, 0);
+@@ -384,13 +478,14 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources)
+ 	}
+ 	if (ns) {
+ 		int left = text_x, width = text_width;
+-		if (ns > 4 || (wire && width < ns * 39)) {
++		if (rail && (ns > 4 || width < ns * 40) && end - phone_max(slots_y, bottom) >= 39) {
+ 			left = area.x;
+ 			width = area.w;
+ 			if (wire) slots_y = phone_max(slots_y, bottom);
+ 		}
+ 		slots_y += nd || progress || (left == area.x && wire) ? gap : 0;
+-		int columns = phone_min(ns, phone_max(1, width / 39));
++		int columns = phone_min(ns, phone_max(1, (width + gap) / 42));
++		if (ns <= 5 && width >= 32 * ns) columns = ns;
+ 		int rows = (ns + columns - 1) / columns;
+ 		int side = phone_min(54, phone_min((width - (columns - 1) * gap) / columns,
+ 			(area.y + area.h - slots_y - (rows - 1) * gap) / rows));
+@@ -401,7 +496,10 @@ static int hud_unit(KpCanvas *c, KpUi *ui, PhoneBox area, PhoneBox resources)
+ 			hud_status_art(c, ui, status, slots[j], box, 1);
+ 		}
+ 	}
+-	return phone_max(bottom, slots_y);
++	bottom = phone_min(end, phone_max(bottom, slots_y));
++	int shade_w = !portrait && !nd && !progress && !ns && wire ? rail : area.w;
++	if (bottom > area.y) hud_shade(c, ui, area.x - 4, area.y - 3, shade_w + 8, bottom - area.y + 7);
++	return bottom;
+ }
+ 
+ static void hud_resources(KpCanvas *c, KpUi *ui, PhoneBox area)
+@@ -577,10 +675,10 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ {
+ 	int gap = 7, landscape = c->w > c->h, short_side = phone_min(c->w, c->h);
+ 	int button = phone_max(58, phone_min(98, short_side * 16 / 100));
+-	int map = phone_max(96, phone_min(196, landscape ? bounds.h * 36 / 100 : bounds.w * 31 / 100));
++	int map = phone_max(118, phone_min(196, landscape ? bounds.h * 35 / 100 : bounds.w * 31 / 100));
+ 	int menu_width = phone_min(116, phone_max(85, bounds.w / 5)), row = 55, mid;
+ 	PhoneBox safe = phone_box(bounds.x + 11, bounds.y + 6, bounds.w - 22, bounds.h - 17);
+-	PhoneBox menu, mini, face, unit, resource;
++	PhoneBox menu, mini, face, unit, resource, groups;
+ 	int x, y, face_w, unit_width, resource_right, resource_w, messages_y;
+ 	PhoneBox messages;
+ 	if (safe.w < 260 || safe.h < 265) return 0;
+@@ -596,16 +694,26 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ 	menu = phone_box(mini.x + (landscape ? -gap - menu_width : mini.w - menu_width), safe.y, menu_width, row);
+ 	mid = safe.x + safe.w / 2;
+ 	resource_right = menu.x - gap;
+-	/* Landscape has the minimap beside Menu. Shift the centred band only if it would overlap. */
+-	resource_w = phone_min(294, landscape ? safe.w * 42 / 100 : 2 * (resource_right - mid));
+-	resource_w = phone_max(150, resource_w);
+-	resource = phone_box(phone_max(safe.x, phone_min(mid - resource_w / 2, resource_right - resource_w)),
+-		safe.y, resource_w, row);
+-	face_w = phone_min(menu_width, phone_max(67, map * 59 / 100));
+-	face = landscape ? phone_box(mini.x - gap - face_w, safe.y + row + gap, face_w, face_w) :
+-		phone_box(mini.x + mini.w - face_w, mini.y + mini.h + gap, face_w, face_w);
+-	unit_width = phone_min(374, (landscape ? face.x : mini.x) - safe.x - gap);
+-	unit = phone_box(safe.x, safe.y + row + gap, unit_width, phone_min(298, safe.h - row - 3 * button - 4 * gap));
++	resource_w = phone_min(320, landscape ? safe.w * 42 / 100 : resource_right - safe.x);
++	resource = phone_box(landscape ? phone_max(safe.x, phone_min(mid - resource_w / 2, resource_right - resource_w)) :
++		safe.x, safe.y, resource_w, row);
++	int grid = phone_min(mini.w, 166);
++	int grid_y = mini.y + mini.h + gap;
++	int grid_h = phone_min(grid, safe.y + safe.h - button - 2 * gap - grid_y);
++	groups = phone_box(mini.x + (mini.w - grid) / 2, grid_y, grid, grid_h);
++	/* Keep the monitor anchored even as the selection or queue changes. */
++	face_w = landscape ? phone_min(menu_width, map - row - gap) :
++		phone_min(96, phone_max(66, map * 54 / 100));
++	if (landscape)
++		face = phone_box(menu.x + (menu.w - face_w) / 2, safe.y + row + gap, face_w, face_w);
++	else
++		face = phone_box(groups.x - gap - face_w, groups.y + 5, face_w, face_w);
++	int has_face = ui->portrait.control >= 0 && (ui->controls[ui->portrait.control].flags & KP_UI_VISIBLE);
++	int limit = (landscape ? menu.x : mini.x) - safe.x - gap;
++	unit_width = phone_min(landscape ? 338 : 320, limit);
++	int unit_room = safe.h - row - 3 * button - 4 * gap;
++	if (!landscape) unit_room = phone_min(unit_room, phone_max(154, mini.h));
++	unit = phone_box(safe.x, safe.y + row + gap, unit_width, phone_min(320, unit_room));
+ 	messages_y = safe.y + safe.h - 3 * button - 2 * gap - 9;
+ 	if (kp_scalar(ui->game, KP_PLACEMENT_ACTIVE) == 1) messages_y = safe.y + safe.h - 61;
+ 	if (landscape) {
+@@ -614,7 +722,7 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ 		int end = safe.y + safe.h - button / 3 - 10;
+ 		messages = phone_box(left, top, safe.x + safe.w - button - 12 - left, end - top);
+ 	} else {
+-		int top = phone_max(unit.y + phone_min(170, unit.h), face.y + face.h) + 5;
++		int top = groups.y + groups.h + gap;
+ 		int width = phone_min(safe.w - 16, 610);
+ 		messages = phone_box(safe.x + (safe.w - width) / 2, top, width, messages_y - top);
+ 	}
+@@ -629,16 +737,32 @@ static int compose_phone_hud(KpCanvas *c, KpUi *ui, const KpPanel *panels, int c
+ 	if (c->pause.dialog < 0) {
+ 		hud_minimap(c, ui, mini);
+ 		PhoneBox leaderboard = mini;
+-		int has_face = ui->portrait.control >= 0 && (ui->controls[ui->portrait.control].flags & KP_UI_VISIBLE);
+-		if (!landscape && has_face)
+-			leaderboard.h = face.y + face.h - mini.y;
++		int interactive = !ui->menu_depth && ui->modeless < 0 && !ui->card.confirm_pending &&
++			!ui->hud.textbox_mode && !ui->input.targeting && kp_scalar(ui->game, KP_PLACEMENT_ACTIVE) != 1 &&
++			!ui->game->w->replay && ui->game->local_player >= 0 && ui->game->local_player < KP_SELECTION_PLAYERS;
++		if (interactive) {
++			int selected, mask = kp_ui_party_state(ui, &selected);
++			phone_groups(groups.x, groups.y, groups.w, groups.h, kp_ui_local_race(ui), mask, selected);
++			leaderboard.h = groups.y + groups.h - mini.y;
++		}
++		if (landscape) leaderboard.x = mini.x - gap - leaderboard.w;
++		if (landscape) leaderboard.h = row + gap + face.h;
+ 		hud_leaderboard(c, ui, leaderboard);
+ 		hud_menu(c, ui, menu);
+ 		hud_resources(c, ui, resource);
+-		int unit_bottom = hud_unit(c, ui, unit, resource);
++		int unit_bottom = hud_unit(c, ui, unit, resource, interactive);
++		if (!landscape) {
++			face.y = phone_max(face.y, unit_bottom + gap + 4);
++			int below = (has_face ? face.y + face.h : unit_bottom) + gap;
++			if (below > messages.y) {
++				messages.h -= below - messages.y;
++				messages.y = below;
++			}
++		}
+ 		hud_portrait(c, ui, face);
+ 		hud_commands(c, ui, safe, button, gap);
+ 		if (!ui->menu_depth) {
++			if (interactive && !landscape) mini.h = groups.y + groups.h - mini.y;
+ 			hud_tooltip(ui, safe, resource, unit, unit_bottom, mini, face, has_face, landscape);
+ 			hud_messages(c, ui, messages);
+ 		}

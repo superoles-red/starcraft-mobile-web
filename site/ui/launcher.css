@@ -684,3 +684,112 @@ body:has(#canvas:not([hidden])) {
 
 .share-build { --share-build-background: #12171b; --share-build-accent: #a9de91; }
 .game-menu-label[data-share-build] { color: #bfeaa9; text-shadow: 0 1px 2px #000, 0 0 8px #527c3c; }
+
+/* Battle groups share the minimap's grid. Keep the hit surface as wide as
+   the key, including the bevel and corners. */
+.game-groups {
+  --edge: #71c6ff;
+  --plate: #1a528a;
+  position: absolute;
+  display: grid;
+  grid-template: repeat(3, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr));
+  gap: clamp(2px, .65vmin, 4px);
+  pointer-events: auto;
+}
+.game-groups[data-race="zerg"] { --edge: #dd9afa; --plate: #733e86; }
+.game-groups[data-race="protoss"] { --edge: #63f5e5; --plate: #076667; }
+.group-key, .group-member {
+  appearance: none;
+  position: relative;
+  padding: 0;
+  touch-action: none;
+  pointer-events: auto;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.group-key {
+  font: 660 clamp(15px, 4.3vmin, 22px)/1 'Exo 2', sans-serif;
+  color: #b1c6d2;
+  text-shadow: 0 1px 2px black;
+  font-variant-numeric: tabular-nums;
+  background: linear-gradient(#223443e8, #08111ad9 70%);
+  border: 1px solid #536978;
+  box-shadow: inset 0 1px #b5d4ed38, inset 0 -2px #03080d;
+  border-radius: 3px;
+  clip-path: polygon(0 4px, 4px 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%);
+}
+.group-key.occupied {
+  color: #f2fcff;
+  border-color: var(--edge);
+  background: linear-gradient(var(--plate), #06101c 125%);
+}
+.group-key.occupied::before {
+  content: '';
+  position: absolute;
+  inset: auto 32% 9%;
+  height: 2px;
+  background: var(--edge);
+  box-shadow: 0 0 4px var(--edge);
+}
+.group-key[aria-pressed="true"] {
+  color: #fff5be;
+  border-color: #ffdc73;
+  box-shadow: inset 0 0 0 1px #f6b53f, inset 0 0 9px #de922755;
+}
+.group-key[aria-pressed="true"]::before { background: #ffdc73; box-shadow: none; }
+.group-member { position: absolute; background: transparent; border: 0; }
+.group-key:focus-visible, .group-member:focus-visible { outline: 2px solid white; outline-offset: -3px; }
+.group-key.holding, .group-member.holding { box-shadow: inset 0 0 0 2px #ffe399; }
+.holding:is(.group-key, .group-member)::after {
+  position: absolute;
+  content: '';
+  inset: auto 0 0;
+  height: 3px;
+  background: #ffe399;
+  transform-origin: left;
+  animation: group-hold .55s linear both;
+}
+@keyframes group-hold { from { transform: scaleX(0) } to { transform: scaleX(1) } }
+@media (prefers-reduced-motion: reduce) {
+  .holding:is(.group-key, .group-member)::after { animation: none; }
+}
+.game-group-notice {
+  position: absolute;
+  left: 50%;
+  top: 66%;
+  transform: translate(-50%,-50%);
+  background: #08121df2;
+  border: 1px solid #5c798b;
+  font-size: clamp(13px, 3.6vmin, 16px);
+  font-weight: 620;
+  padding: .5em .8em;
+  color: #ecf6fd;
+  text-align: center;
+  width: max-content;
+  max-width: 70%;
+  text-wrap: balance;
+}
+.group-rosters { display: flex; flex-wrap: wrap; gap: 12px; margin: 14px 0; }
+.group-roster { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
+.group-roster strong { display: block; color: #9ad6f6; margin-bottom: 5px; }
+.group-rosters small { flex-basis: 100%; color: #abc4d1; }
+.group-member.building {
+  border: 1px solid #558cb4;
+  box-shadow: inset 0 0 5px #78b2ff52;
+}
+.game-menu-label:is([data-kind*="metadata"], [data-kind="hud detail"], [data-kind="hud unit"]) {
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+@media (orientation: portrait) {
+  .game-menu-label[data-kind*="metadata"] { justify-content: flex-start; }
+}
+
+.game-menu-label[data-stat] {
+  color: #bfced8;
+  font-weight: 540;
+  justify-content: space-between;
+  padding-right: 2px;
+}
+.game-menu-label[data-stat] strong { font-weight: 720; color: #e9f8ff; }
+.game-menu-label[data-kind="hud unit"] { color: #ebf7ff; font-weight: 710; }
